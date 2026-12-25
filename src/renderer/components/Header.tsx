@@ -1,6 +1,7 @@
 import {useLayoutEffect, useRef, useState, type CSSProperties} from 'react';
 import {Moon, Sun} from 'lucide-react';
 import type {ConnectionStatus} from '@shared/types';
+import logoUrl from '../assets/logo.svg';
 import {toggleTheme, useIsDark} from '../theme';
 
 export type Page = 'sync' | 'failed' | 'settings';
@@ -33,12 +34,21 @@ export function Header({
   return (
     <header className="topbar on-hero">
       <div className="topbar-inner">
-        <span className="brand">Contact Sync</span>
+        <Brand />
         <Nav page={page} onPage={onPage} failedCount={failedCount} />
         <ThemeToggle />
         <StatusLabel status={status} />
       </div>
     </header>
+  );
+}
+
+export function Brand() {
+  return (
+    <span className="brand">
+      <img src={logoUrl} width={32} height={32} alt="" />
+      Contact Sync
+    </span>
   );
 }
 

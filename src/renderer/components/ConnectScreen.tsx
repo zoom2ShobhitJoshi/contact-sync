@@ -1,6 +1,6 @@
 import {RefreshCw} from 'lucide-react';
 import type {ConnectionStatus} from '@shared/types';
-import {StatusLabel} from './Header';
+import {Brand, StatusLabel} from './Header';
 
 export function ConnectScreen({
   status,
@@ -18,7 +18,7 @@ export function ConnectScreen({
       <div className="drag-strip" />
       <main className="connect-inner">
         <div>
-          <p className="brand">Contact Sync</p>
+          <Brand />
           <h1>Keep every file they send.</h1>
           <p className="connect-lead">
             Save the photos, videos, documents and voice notes one WhatsApp contact

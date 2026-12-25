@@ -149,6 +149,9 @@ button:disabled {
 }
 
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -1028,5 +1031,16 @@ button:disabled {
   .connect-inner {
     grid-template-columns: minmax(0, 1fr) 240px;
     gap: 32px;
+  }
+}
+
+/* Keeps the longest connection status inside the smallest window. */
+@media (max-width: 800px) {
+  .topbar-inner {
+    gap: 10px;
+  }
+
+  .nav button {
+    padding: 0 12px;
   }
 }
