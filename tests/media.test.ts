@@ -93,6 +93,25 @@ describe('resolveFileName', () => {
   it('sanitizes unsafe path characters', () => {
     expect(sanitizeFileName('a/b:c*.pdf')).toBe('a_b_c_.pdf');
   });
+
+  it('avoids names Windows cannot create', () => {
+    expect(sanitizeFileName('CON')).toBe('_CON');
+    expect(sanitizeFileName('nul.txt')).toBe('_nul.txt');
+    expect(sanitizeFileName('Ada. ')).toBe('Ada');
+    expect(sanitizeFileName('...')).toBe('_');
+  });
+
+  it('shortens very long names but keeps the extension', () => {
+    const name = sanitizeFileName(`${'é'.repeat(300)}.pdf`);
+    expect(Buffer.byteLength(name)).toBeLessThanOrEqual(230);
+    expect(name.endsWith('é.pdf')).toBe(true);
+  });
+
+  it('picks the extension from the media type, ignoring parameters', () => {
+    expect(resolveFileName(undefined, 'audio', 'ID', 'audio/mp4')).toBe('ID.m4a');
+    expect(resolveFileName(undefined, 'audio', 'ID', 'audio/ogg; codecs=opus')).toBe('ID.ogg');
+    expect(resolveFileName(undefined, 'videos', 'ID', 'video/3gpp')).toBe('ID.3gp');
+  });
 });
 
 describe('isReceivedOnOrAfter', () => {

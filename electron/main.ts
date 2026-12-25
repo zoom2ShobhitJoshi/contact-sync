@@ -6,6 +6,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  nativeTheme,
 } from 'electron';
 import {defaultProgress, defaultSettings} from '../shared/sync-state.js';
 import type {
@@ -57,6 +58,9 @@ const client = new WhatsAppClient({
   onMessage: (msg) => {
     void syncEngine.handleLiveMessage(msg);
   },
+  onAlias: (lid, phoneId) => {
+    syncEngine.handleAlias(lid, phoneId);
+  },
   onError: (message) => {
     progress = {...progress, status: 'error', error: message, message};
     mainWindow?.webContents.send('sync:progress', progress);
@@ -78,19 +82,28 @@ const syncEngine = new SyncEngine(
 function createWindow(): void {
   const icon = appIconPath();
   mainWindow = new BrowserWindow({
-    width: 980,
-    height: 760,
+    width: 1180,
+    height: 840,
     minWidth: 720,
     minHeight: 560,
     title: 'Contact Sync',
+    // Avoids a white flash before the page paints.
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#03110d' : '#06291f',
+    ...(process.platform === 'darwin'
+      ? {titleBarStyle: 'hiddenInset' as const, trafficLightPosition: {x: 20, y: 26}}
+      : {}),
     ...(icon ? {icon} : {}),
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
+
+  // The app never opens other pages, so refuse any attempt to.
+  mainWindow.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
@@ -135,7 +148,6 @@ function registerIpc(): void {
 
   ipcMain.handle('wa:logout', async () => {
     await client.logout();
-    qrDataUrl = null;
   });
 
   ipcMain.handle(
@@ -151,6 +163,8 @@ function registerIpc(): void {
       );
     },
   );
+
+  ipcMain.handle('sync:cancel', () => syncEngine.cancel());
 
   ipcMain.handle(
     'sync:retry-failed',
@@ -168,7 +182,23 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.contactsync.app');
 }
 
-app.whenReady().then(() => {
+// Two copies would fight over the same WhatsApp login and settings file.
+if (app.requestSingleInstanceLock()) {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    } else if (app.isReady()) {
+      createWindow();
+    }
+  });
+  app.on('before-quit', () => client.flush());
+  void app.whenReady().then(launch);
+} else {
+  app.quit();
+}
+
+function launch(): void {
   const dockIcon = appIconPath();
   if (process.platform === 'darwin' && app.dock != null && dockIcon != null) {
     try {
@@ -188,7 +218,7 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
-});
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

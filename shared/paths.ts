@@ -28,7 +28,9 @@ export function buildMediaPath(
       .filter(Boolean)
       .join(sep);
 
-  const contactDir = join(rootFolder, contactDirName);
+  // Stripping the slash from a bare "/" would make the path relative.
+  const contactDir =
+    rootFolder === '/' ? `/${contactDirName}` : join(rootFolder, contactDirName);
   const dir = join(contactDir, mediaSubfolder(kind));
   const fullPath = join(dir, sanitizeFileName(fileName));
   return {dir, fullPath, contactDir};

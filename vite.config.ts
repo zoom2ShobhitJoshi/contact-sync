@@ -1,9 +1,33 @@
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 
+/** Locks the shipped page to its own files. Dev is exempt: hot reload needs inline scripts. */
+function contentSecurityPolicy(): Plugin {
+  const policy = [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "font-src 'self'",
+    "img-src 'self' data:",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+  return {
+    name: 'content-security-policy',
+    apply: 'build',
+    transformIndexHtml: () => [
+      {
+        tag: 'meta',
+        attrs: {'http-equiv': 'Content-Security-Policy', content: policy},
+        injectTo: 'head-prepend',
+      },
+    ],
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), contentSecurityPolicy()],
   root: 'src/renderer',
   base: './',
   resolve: {
@@ -19,9 +43,7 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, 'dist'),
     emptyOutDir: true,
-  },
-  test: {
-    root: '.',
-    include: ['tests/**/*.test.ts'],
+    // Inlined fonts would be data: URLs, which the policy blocks.
+    assetsInlineLimit: 0,
   },
 });

@@ -11,6 +11,10 @@ export interface ContactInfo {
   id: string;
   name: string;
   phone?: string;
+  /** WhatsApp's private id for the same person, once known. */
+  lid?: string;
+  /** `saved` is the user's own address-book name; `profile` is what the contact chose. */
+  nameSource?: 'saved' | 'profile';
 }
 
 export interface SyncFailure {
@@ -24,6 +28,8 @@ export interface SyncFailure {
 export interface ContactSyncState {
   contactId: string;
   contactName: string;
+  /** Fixed once chosen, so renaming a contact never splits their files. */
+  folderName?: string;
   startDateIso: string;
   lastSyncedAtIso?: string;
   lastMessageTimestamp?: number;

@@ -1,28 +1,7 @@
-import type {proto, WAMessage} from '@whiskeysockets/baileys';
+import type {WAMessage} from '@whiskeysockets/baileys';
 import {classifyMedia, resolveFileName} from '../shared/media.js';
 import type {ClassifyInput, MediaCandidate, MediaKind} from '../shared/types.js';
-import {messageTimestampMs} from './whatsapp.js';
-
-type AnyMessageContent = proto.IMessage;
-
-function unwrapMessage(message?: AnyMessageContent | null): AnyMessageContent | null {
-  if (!message) {
-    return null;
-  }
-  if (message.ephemeralMessage?.message) {
-    return unwrapMessage(message.ephemeralMessage.message);
-  }
-  if (message.viewOnceMessage?.message) {
-    return unwrapMessage(message.viewOnceMessage.message);
-  }
-  if (message.viewOnceMessageV2?.message) {
-    return unwrapMessage(message.viewOnceMessageV2.message);
-  }
-  if (message.documentWithCaptionMessage?.message) {
-    return unwrapMessage(message.documentWithCaptionMessage.message);
-  }
-  return message;
-}
+import {messageTimestampMs, unwrapMessage} from './message-content.js';
 
 export function extractMediaCandidate(msg: WAMessage): MediaCandidate | null {
   const content = unwrapMessage(msg.message);
@@ -52,15 +31,16 @@ export function extractMediaCandidate(msg: WAMessage): MediaCandidate | null {
   } else if (content.stickerMessage) {
     mimeType = content.stickerMessage.mimetype ?? 'image/webp';
     input = {messageType: 'sticker', mimeType};
-  } else if (content.videoMessage) {
-    mimeType = content.videoMessage.mimetype ?? undefined;
-    fileName =
-      (content.videoMessage as {fileName?: string | null}).fileName ?? undefined;
+  } else if (content.videoMessage || content.ptvMessage) {
+    // ptvMessage is a round video note.
+    const video = (content.videoMessage ?? content.ptvMessage)!;
+    mimeType = video.mimetype ?? undefined;
+    fileName = (video as {fileName?: string | null}).fileName ?? undefined;
     input = {
       messageType: 'video',
       mimeType,
       fileName,
-      isGif: Boolean(content.videoMessage.gifPlayback),
+      isGif: Boolean(video.gifPlayback),
     };
   } else if (content.audioMessage) {
     mimeType = content.audioMessage.mimetype ?? undefined;

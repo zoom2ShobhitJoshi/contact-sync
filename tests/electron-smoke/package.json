@@ -1,0 +1,5 @@
+{
+  "name": "contact-sync-smoke",
+  "type": "module",
+  "main": "main.js"
+}
