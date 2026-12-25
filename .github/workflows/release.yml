@@ -22,7 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Intel machine, because Apple Silicon ones were unavailable. It builds both versions.
+          - os: macos-15-intel
             label: macOS
             eb_args: --mac
           - os: windows-latest
