@@ -98,7 +98,7 @@ export class SyncEngine {
       }
 
       const failed = getFailures(loadSettings(), contactId).length;
-      const summary = `Done. Downloaded ${this.progress.downloaded}, skipped ${this.progress.skipped}, failed ${failed}.`;
+      const summary = `Done. Downloaded ${this.progress.downloaded}, already saved ${this.progress.skipped}, failed ${failed}.`;
       return reachedStart
         ? summary
         : `${summary} Your phone did not send older messages, so some media since ${startIso} may be missing. Keep WhatsApp open on your phone and sync again.`;
@@ -309,14 +309,11 @@ export class SyncEngine {
     signal: AbortSignal,
   ): Promise<void> {
     const candidate = extractMediaCandidate(msg);
-    if (!candidate) {
+    if (!candidate || candidate.timestampMs < startMs) {
       return;
     }
     this.update({status: 'running', scanned: this.progress.scanned + 1});
-    if (
-      candidate.timestampMs < startMs ||
-      wasDownloaded(loadSettings(), contactId, candidate.messageId)
-    ) {
+    if (wasDownloaded(loadSettings(), contactId, candidate.messageId)) {
       this.update({skipped: this.progress.skipped + 1});
       return;
     }

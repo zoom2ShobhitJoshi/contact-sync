@@ -141,6 +141,22 @@ describe('WhatsApp client and live sync', () => {
     expect(statuses).not.toContain('logged_out');
   });
 
+  it('counts saved media again on a resync, but never media from before the start date', async () => {
+    await client.start();
+    const old = Date.parse('2019-06-01') / 1000;
+    fake.sockets[0]!.ev.emit('messaging-history.set', {
+      contacts: [],
+      chats: [],
+      messages: [photo('too-old', {}, old), photo('a'), photo('b')],
+    });
+    await engine.syncContact(ADA, 'Ada');
+    expect(last).toMatchObject({status: 'done', scanned: 2, downloaded: 2, skipped: 0});
+    await engine.syncContact(ADA, 'Ada');
+    expect(last).toMatchObject({status: 'done', scanned: 2, downloaded: 0, skipped: 2});
+    expect(last.message).toContain('already saved 2');
+    expect(fake.downloads).toBe(2);
+  });
+
   it('reconnects even when the cache cannot be written', async () => {
     const blocked = path.join(root, 'blocked');
     fs.writeFileSync(blocked, '');

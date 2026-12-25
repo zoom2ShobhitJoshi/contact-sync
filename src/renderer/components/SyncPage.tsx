@@ -283,7 +283,7 @@ function ContactPanel({
       <dl className="stats">
         <Stat label="Saved now" value={stats.downloaded} />
         <Stat label="Checked" value={stats.scanned} />
-        <Stat label="Skipped" value={stats.skipped} />
+        <Stat label="Already saved" value={stats.skipped} />
         <Stat label="Failed" value={failed} danger={failed > 0} />
       </dl>
 

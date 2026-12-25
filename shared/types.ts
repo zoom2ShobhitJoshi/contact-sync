@@ -48,8 +48,10 @@ export interface SyncProgress {
   status: 'idle' | 'running' | 'done' | 'error';
   contactId?: string;
   contactName?: string;
+  /** Media since the start date; older media is not counted. */
   scanned: number;
   downloaded: number;
+  /** Media that an earlier sync already saved. */
   skipped: number;
   failed: number;
   currentFile?: string;
