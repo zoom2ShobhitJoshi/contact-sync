@@ -1,41 +1,19 @@
-import logoUrl from './assets/logo.svg';
+import {Brand} from './components/Header';
 
-/** Shown only if the UI is opened outside the packaged Electron app. */
+/** Shown only if the UI is opened outside the Electron app. */
 export function DesktopOnly() {
   return (
-    <div className="app">
-      <header className="brand">
-        <div className="brand-row">
-          <img
-            className="brand-logo"
-            src={logoUrl}
-            width={56}
-            height={56}
-            alt="Contact Sync"
-          />
-          <div className="brand-mark">Contact Sync</div>
+    <div className="connect on-hero">
+      <main className="connect-inner">
+        <div>
+          <Brand />
+          <h1>Open the desktop app.</h1>
+          <p className="connect-lead">
+            Contact Sync runs on macOS and Windows, not in a browser. During
+            development, start it with <code>npm run dev</code>.
+          </p>
         </div>
-        <p>
-          This is a desktop app for Windows and macOS — it does not run in a
-          browser.
-        </p>
-      </header>
-      <section className="panel">
-        <h2>Open the app</h2>
-        <p className="hint">
-          Install a build from <code>release/</code> (macOS <code>.dmg</code> /
-          Windows installer), or during development run:
-        </p>
-        <pre className="path" style={{marginTop: 12}}>
-          npm run dev
-        </pre>
-        <p className="hint" style={{marginTop: 14}}>
-          To make installers for distribution:
-        </p>
-        <pre className="path" style={{marginTop: 12}}>
-          npm run dist
-        </pre>
-      </section>
+      </main>
     </div>
   );
 }

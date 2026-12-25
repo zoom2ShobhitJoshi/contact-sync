@@ -1,4 +1,4 @@
-import {jidsMatch, normalizeJid} from './jids.js';
+import {isLid, jidsMatch, jidUser, normalizeJid} from './jids.js';
 import type {AppSettings, ContactInfo, ContactSyncState} from './types.js';
 import {ensureContactState, filterContacts, needsStartDate} from './sync-state.js';
 
@@ -9,7 +9,7 @@ export interface PickerContact extends ContactInfo {
   syncKind: ContactSyncKind;
 }
 
-/** Find saved sync state even when phone vs LID JIDs differ. */
+/** Find saved sync state even when the id is written differently. */
 export function findContactSyncState(
   settings: AppSettings,
   contactId: string,
@@ -56,26 +56,6 @@ export function annotateContactsForPicker(
     });
 }
 
-export function syncKindLabel(kind: ContactSyncKind): string {
-  return kind === 'synced' ? 'Synced' : 'New';
-}
-
-export function syncKindCounts(contacts: PickerContact[]): {
-  synced: number;
-  new: number;
-} {
-  let synced = 0;
-  let fresh = 0;
-  for (const c of contacts) {
-    if (c.syncKind === 'synced') {
-      synced += 1;
-    } else {
-      fresh += 1;
-    }
-  }
-  return {synced, new: fresh};
-}
-
 /**
  * Merge live WhatsApp contacts with contacts remembered from prior syncs /
  * disk cache so the second launch still has a usable dropdown.
@@ -96,7 +76,8 @@ export function mergeKnownContacts(
     byId.set(id, {
       id,
       name: contact.name?.trim() || prev?.name || id.replace(/@.*/, ''),
-      phone: contact.phone || prev?.phone || id.replace(/@.*/, ''),
+      phone: contact.phone || prev?.phone || (isLid(id) ? undefined : jidUser(id)),
+      ...(contact.lid || prev?.lid ? {lid: contact.lid ?? prev?.lid} : {}),
     });
   };
 
@@ -107,7 +88,6 @@ export function mergeKnownContacts(
     put({
       id: state.contactId,
       name: state.contactName,
-      phone: state.contactId.replace(/@.*/, ''),
     });
   }
   for (const c of liveContacts) {
@@ -123,27 +103,6 @@ export function searchContactsForPicker(
   query: string,
 ): ContactInfo[] {
   return filterContacts(contacts, query);
-}
-
-/**
- * After typing in the search box, keep the current selection only while the
- * query still matches that contact's name prefix.
- */
-export function selectionAfterQueryChange(
-  selected: ContactInfo | null,
-  query: string,
-): ContactInfo | null {
-  if (!selected) {
-    return null;
-  }
-  const q = query.trim().toLowerCase();
-  if (!q) {
-    return selected;
-  }
-  if (selected.name.toLowerCase().startsWith(q)) {
-    return selected;
-  }
-  return null;
 }
 
 /**
@@ -179,29 +138,6 @@ export function beginSyncForSelectedContact(
     ),
     requiresStartDate: false,
   };
-}
-
-/** Find messages belonging to a contact across possibly aliased JIDs. */
-export function messagesForContact<T extends {key: {remoteJid?: string | null; id?: string | null}}>(
-  messagesByChat: Map<string, T[]>,
-  contactId: string,
-): T[] {
-  const matched: T[] = [];
-  const seen = new Set<string>();
-  for (const [jid, list] of messagesByChat.entries()) {
-    if (!jidsMatch(jid, contactId)) {
-      continue;
-    }
-    for (const msg of list) {
-      const id = msg.key.id ?? `${jid}-${matched.length}`;
-      if (seen.has(id)) {
-        continue;
-      }
-      seen.add(id);
-      matched.push(msg);
-    }
-  }
-  return matched;
 }
 
 export function emptyHistoryMessage(): string {

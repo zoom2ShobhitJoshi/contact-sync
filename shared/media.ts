@@ -120,25 +120,69 @@ export function resolveFileName(
   return sanitizeFileName(`${messageId}${ext}`);
 }
 
+const RESERVED_WINDOWS_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+/** Most file systems allow 255 bytes; leave room for " (12)" and ".part". */
+const MAX_NAME_BYTES = 230;
+
+/** Makes a name that is valid as a file or folder on macOS, Windows and Linux. */
 export function sanitizeFileName(name: string): string {
-  return name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/^\.+/, '_');
+  const cleaned = name
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/^\.+/, '_')
+    .replace(/[. ]+$/, '');
+  const safe = RESERVED_WINDOWS_NAME.test(cleaned) ? `_${cleaned}` : cleaned;
+  return limitNameLength(safe || '_');
 }
 
+function limitNameLength(name: string): string {
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+  if (bytes(name) <= MAX_NAME_BYTES) {
+    return name;
+  }
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : '';
+  const stem = [...name.slice(0, name.length - ext.length)];
+  while (stem.length > 1 && bytes(stem.join('') + ext) > MAX_NAME_BYTES) {
+    stem.pop();
+  }
+  return stem.join('') + ext;
+}
+
+const EXTENSION_BY_MIME: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'video/mp4': '.mp4',
+  'video/3gpp': '.3gp',
+  'video/quicktime': '.mov',
+  'video/webm': '.webm',
+  'audio/ogg': '.ogg',
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/aac': '.aac',
+  'audio/amr': '.amr',
+  'audio/wav': '.wav',
+  'application/pdf': '.pdf',
+  'application/zip': '.zip',
+  'text/plain': '.txt',
+  'application/msword': '.doc',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+};
+
 function defaultExtension(kind: MediaKind, mimeType?: string): string {
-  if (mimeType) {
-    const map: Record<string, string> = {
-      'image/jpeg': '.jpg',
-      'image/png': '.png',
-      'image/webp': '.webp',
-      'image/gif': '.gif',
-      'video/mp4': '.mp4',
-      'audio/ogg': '.ogg',
-      'audio/mpeg': '.mp3',
-      'application/pdf': '.pdf',
-    };
-    if (map[mimeType]) {
-      return map[mimeType];
-    }
+  // Types often carry parameters, e.g. "audio/ogg; codecs=opus".
+  const mime = mimeType?.split(';')[0]?.trim().toLowerCase() ?? '';
+  const known = EXTENSION_BY_MIME[mime];
+  if (known) {
+    return known;
   }
   switch (kind) {
     case 'photos':

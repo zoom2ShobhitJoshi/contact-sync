@@ -6,8 +6,12 @@ describe('jidsMatch', () => {
     expect(jidsMatch('1555@s.whatsapp.net', '1555@s.whatsapp.net')).toBe(true);
   });
 
-  it('matches phone user across host suffixes', () => {
-    expect(jidsMatch('15551234567@s.whatsapp.net', '15551234567@lid')).toBe(true);
+  it('matches the legacy phone host', () => {
+    expect(jidsMatch('15551234567@s.whatsapp.net', '15551234567@c.us')).toBe(true);
+  });
+
+  it('never treats equal digits in a private id as the same person', () => {
+    expect(jidsMatch('15551234567@s.whatsapp.net', '15551234567@lid')).toBe(false);
   });
 
   it('matches device-suffixed users', () => {

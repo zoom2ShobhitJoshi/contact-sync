@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {WAMessage} from '@whiskeysockets/baileys';
+import {app} from 'electron';
 import type {ContactInfo} from '../shared/types.js';
 import {normalizeJid} from '../shared/jids.js';
+import {writeFileAtomic} from './atomic-file.js';
+import {fromStoredMedia, messageTimestampMs, toStoredMedia} from './message-content.js';
 
 const MAX_MESSAGES_PER_CHAT = 8_000;
 
@@ -22,9 +25,6 @@ function dataRoot(): string {
   if (cacheRootOverride) {
     return cacheRootOverride;
   }
-  // Lazy-require electron so unit tests can run without launching Electron.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const {app} = require('electron') as typeof import('electron');
   return path.join(app.getPath('userData'), 'wa-cache');
 }
 
@@ -54,9 +54,7 @@ export function loadPersistedContacts(): ContactInfo[] {
 }
 
 export function savePersistedContacts(contacts: ContactInfo[]): void {
-  const file = contactsPath();
-  fs.mkdirSync(path.dirname(file), {recursive: true});
-  fs.writeFileSync(file, JSON.stringify(contacts, null, 2), 'utf8');
+  writeFileAtomic(contactsPath(), JSON.stringify(contacts, null, 2));
 }
 
 export function loadPersistedMessages(jid: string): WAMessage[] {
@@ -66,25 +64,32 @@ export function loadPersistedMessages(jid: string): WAMessage[] {
   }
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as MessageFile | WAMessage[];
-    if (Array.isArray(raw)) {
-      return raw;
-    }
-    return Array.isArray(raw.messages) ? raw.messages : [];
+    const messages = Array.isArray(raw) ? raw : raw.messages;
+    return Array.isArray(messages) ? messages.map(fromStoredMedia) : [];
   } catch {
     return [];
   }
 }
 
+/** Saves only downloadable media references; message text is never written. */
 export function savePersistedMessages(jid: string, messages: WAMessage[]): void {
   const dir = messagesDir();
-  fs.mkdirSync(dir, {recursive: true});
-  const trimmed =
-    messages.length > MAX_MESSAGES_PER_CHAT
-      ? messages.slice(messages.length - MAX_MESSAGES_PER_CHAT)
-      : messages;
   const file = path.join(dir, `${safeFileName(jid)}.json`);
-  const payload: MessageFile = {jid: normalizeJid(jid), messages: trimmed};
-  fs.writeFileSync(file, JSON.stringify(payload), 'utf8');
+  const media = messages
+    .map(toStoredMedia)
+    .filter((m): m is WAMessage => m !== null)
+    // History arrives out of order; sort so the limit drops the oldest.
+    .sort((a, b) => messageTimestampMs(a) - messageTimestampMs(b))
+    .slice(-MAX_MESSAGES_PER_CHAT);
+  if (media.length === 0 && !fs.existsSync(file)) {
+    return;
+  }
+  const payload: MessageFile = {jid: normalizeJid(jid), messages: media};
+  writeFileAtomic(file, JSON.stringify(payload));
+}
+
+export function deletePersistedMessages(jid: string): void {
+  fs.rmSync(path.join(messagesDir(), `${safeFileName(jid)}.json`), {force: true});
 }
 
 /** Loads every cached chat file as [jid, messages]. */
@@ -102,9 +107,15 @@ export function loadAllPersistedMessageChats(): Array<{jid: string; messages: WA
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as MessageFile | WAMessage[];
       if (Array.isArray(raw)) {
-        out.push({jid: name.replace(/\.json$/, ''), messages: raw});
+        out.push({
+          jid: name.replace(/\.json$/, ''),
+          messages: raw.map(fromStoredMedia),
+        });
       } else if (raw?.jid && Array.isArray(raw.messages)) {
-        out.push({jid: normalizeJid(raw.jid), messages: raw.messages});
+        out.push({
+          jid: normalizeJid(raw.jid),
+          messages: raw.messages.map(fromStoredMedia),
+        });
       }
     } catch {
       // skip corrupt files

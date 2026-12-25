@@ -23,6 +23,8 @@ export interface MediaSyncApi {
     contactId: string;
     contactName: string;
   }) => Promise<void>;
+  /** Stops the sync or live download in progress. */
+  cancelSync: () => Promise<void>;
   onStatus: (cb: (status: ConnectionStatus) => void) => () => void;
   onQr: (cb: (dataUrl: string | null) => void) => () => void;
   onContacts: (cb: (contacts: ContactInfo[]) => void) => () => void;

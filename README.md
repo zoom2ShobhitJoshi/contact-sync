@@ -10,12 +10,12 @@ Installers are published on **GitHub Releases**:
 
 | Platform | What to download |
 |----------|------------------|
-| **macOS** | `ContactSync-*.dmg` — open the disk image and drag the app into **Applications** |
+| **macOS (Apple Silicon)** | `ContactSync-*-arm64.dmg` — open the disk image and drag the app into **Applications** |
+| **macOS (Intel)** | `ContactSync-*-x64.dmg` — same steps |
 | **Windows** | `ContactSync-Setup-*.exe` — run the installer |
-| **Windows (no install)** | `ContactSync-Portable-*.exe` — double-click to run |
 
 ### First open on macOS
-Builds are unsigned. If macOS says the app can’t be opened: right-click the app → **Open** → confirm.
+Builds are not notarized by Apple. If macOS blocks the app, try to open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
 ### Publish a new version (maintainers)
 
@@ -25,9 +25,9 @@ Pushing a version tag to GitHub triggers Actions, which builds **macOS (.dmg)** 
 # Make sure main is on GitHub first
 git push github main
 
-# Create and push a version tag (must start with v)
-git tag v1.0.0
-git push github v1.0.0
+# Create and push a version tag (v + the version in package.json)
+git tag v1.0.8
+git push github v1.0.8
 ```
 
 Watch the build: https://github.com/zoom2ShobhitJoshi/contact-sync/actions  
@@ -50,7 +50,7 @@ When it finishes, downloads appear here: https://github.com/zoom2ShobhitJoshi/co
 1. Link WhatsApp by scanning a QR (session saved on this computer).
 2. Choose a root folder (remembered next time).
 3. Search and select a contact.
-4. **First sync:** pick a start date — only media received on or after that day is saved.
+4. **First sync:** pick a start date — only media received on or after that day is saved. You can change the date later. If the app is missing older messages, it asks your phone for them, so keep WhatsApp open on the phone.
 5. **Later runs:** resume from the last sync; failed files list a reason and can be retried.
 
 ## Develop
@@ -58,7 +58,9 @@ When it finishes, downloads appear here: https://github.com/zoom2ShobhitJoshi/co
 ```bash
 npm install
 npm run dev          # opens the Electron desktop window
+npm run typecheck
 npm test
+npm run test:electron   # builds the app and checks it inside real Electron
 ```
 
 ### Build installers locally (optional)
@@ -74,4 +76,5 @@ Prefer tagging a release so CI publishes both platforms for everyone.
 
 - Uses an unofficial WhatsApp Web library ([Baileys](https://github.com/WhiskeySockets/Baileys)). Meta may restrict accounts that use this — use at your own risk.
 - Sync runs only while the app is open.
+- To resume after a restart, the app keeps contact names and download details (file names, links, and keys) for media in your one-to-one chats on this computer, unencrypted. Message text and captions are not stored.
 - Groups and status broadcasts are ignored; only inbound media from the selected contact is saved.

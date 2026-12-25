@@ -4,7 +4,9 @@ import {
   effectiveStartTimestampMs,
   ensureContactState,
   filterContacts,
+  contactFolder,
   markDownloaded,
+  moveContactState,
   needsStartDate,
   wasDownloaded,
 } from '../shared/sync-state';
@@ -41,6 +43,37 @@ describe('sync state', () => {
     settings = markDownloaded(settings, 'c1', 'msg-1', 1_000);
     const ts = effectiveStartTimestampMs(settings.contacts.c1);
     expect(ts).toBe(1_001);
+  });
+
+  it('gives two people with the same name separate folders', () => {
+    let settings = ensureContactState(defaultSettings(), '1@s.whatsapp.net', 'Mum', '2024-01-01');
+    settings = ensureContactState(settings, '2@s.whatsapp.net', 'mum', '2024-01-01');
+    expect(contactFolder(settings, '1@s.whatsapp.net', 'Mum')).toBe('Mum');
+    expect(contactFolder(settings, '2@s.whatsapp.net', 'mum')).toBe('mum (2)');
+  });
+
+  it('keeps the folder when a contact is renamed, including older saved state', () => {
+    let settings = ensureContactState(defaultSettings(), 'c1', 'Ada', '2024-01-01');
+    delete settings.contacts.c1.folderName;
+    settings = ensureContactState(settings, 'c1', 'Ada Lovelace', '2024-01-01');
+    expect(settings.contacts.c1).toMatchObject({contactName: 'Ada Lovelace', folderName: 'Ada'});
+  });
+
+  it('merges history when two ids turn out to be one person', () => {
+    let settings = ensureContactState(defaultSettings(), 'pn', 'Ada', '2024-05-01');
+    settings = markDownloaded(settings, 'pn', 'a', 1);
+    settings = ensureContactState(settings, 'lid', 'Ada', '2024-02-01');
+    settings = markDownloaded(settings, 'lid', 'b', 2);
+    settings = moveContactState(settings, 'lid', 'pn');
+    expect(Object.keys(settings.contacts)).toEqual(['pn']);
+    expect(settings.lastContactId).toBe('pn');
+    expect(settings.contacts.pn).toMatchObject({
+      contactId: 'pn',
+      folderName: 'Ada',
+      startDateIso: '2024-02-01',
+      downloadedIds: ['a', 'b'],
+    });
+    expect(moveContactState(settings, 'lid', 'pn')).toBe(settings);
   });
 
   it('filters contacts by name or phone for the dropdown search', () => {

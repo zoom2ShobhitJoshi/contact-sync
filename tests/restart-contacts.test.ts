@@ -15,11 +15,7 @@ import {
   contactSyncKind,
   emptyHistoryMessage,
   mergeKnownContacts,
-  messagesForContact,
   searchContactsForPicker,
-  selectionAfterQueryChange,
-  syncKindCounts,
-  syncKindLabel,
 } from '../shared/contact-session';
 import {
   defaultSettings,
@@ -189,14 +185,6 @@ describe('restart then add contacts', () => {
     ]);
   });
 
-  it('clears selection when the search query no longer matches the selected contact', () => {
-    const selected = ada();
-    expect(selectionAfterQueryChange(selected, 'Ada')).toEqual(selected);
-    expect(selectionAfterQueryChange(selected, 'Gr')).toBeNull();
-    expect(selectionAfterQueryChange(selected, '')).toEqual(selected);
-    expect(selectionAfterQueryChange(null, 'Ada')).toBeNull();
-  });
-
   it('persists contacts and messages across a simulated process restart', () => {
     const a = ada();
     const g = grace();
@@ -205,6 +193,7 @@ describe('restart then add contacts', () => {
       {
         key: {remoteJid: a.id, id: 'm1', fromMe: false},
         messageTimestamp: 100,
+        message: {imageMessage: {url: 'https://example.test/m1'}},
       } as never,
     ]);
 
@@ -224,35 +213,6 @@ describe('restart then add contacts', () => {
     expect(chats).toHaveLength(1);
     expect(chats[0]?.jid).toBe(a.id);
     expect(chats[0]?.messages).toHaveLength(1);
-  });
-
-  it('finds cached messages when the contact id uses a phone vs lid alias', () => {
-    const phoneJid = '15551110001@s.whatsapp.net';
-    const lidJid = '15551110001@lid';
-    const byChat = new Map([
-      [
-        lidJid,
-        [
-          {key: {remoteJid: lidJid, id: 'lid-1'}},
-          {key: {remoteJid: lidJid, id: 'lid-2'}},
-        ],
-      ],
-    ]);
-
-    const found = messagesForContact(byChat, phoneJid);
-    expect(found.map((m) => m.key.id)).toEqual(['lid-1', 'lid-2']);
-  });
-
-  it('dedupes the same message id when both phone and lid chat maps hold it', () => {
-    const phoneJid = '15551110001@s.whatsapp.net';
-    const lidJid = '15551110001@lid';
-    const msg = {key: {remoteJid: phoneJid, id: 'shared-1'}};
-    const byChat = new Map([
-      [phoneJid, [msg]],
-      [lidJid, [{key: {remoteJid: lidJid, id: 'shared-1'}}]],
-    ]);
-
-    expect(messagesForContact(byChat, phoneJid)).toHaveLength(1);
   });
 
   it('supports adding several new contacts in one second-run session', () => {
@@ -384,23 +344,7 @@ describe('restart then add contacts', () => {
       ['Grace Hopper', 'new'],
       ['Katherine Johnson', 'new'],
     ]);
-    expect(syncKindCounts(picker)).toEqual({synced: 1, new: 2});
-    expect(syncKindLabel('synced')).toBe('Synced');
-    expect(syncKindLabel('new')).toBe('New');
     expect(contactSyncKind(settings, ada().id)).toBe('synced');
     expect(contactSyncKind(settings, grace().id)).toBe('new');
-  });
-
-  it('treats a phone/lid alias of a synced contact as already hydrated', () => {
-    const {settings} = firstRunSyncedAda();
-    const lidTwin: ContactInfo = {
-      id: '15551110001@lid',
-      name: 'Ada Lovelace',
-      phone: '15551110001',
-    };
-    expect(contactSyncKind(settings, lidTwin.id)).toBe('synced');
-    const picker = annotateContactsForPicker([lidTwin, grace()], settings);
-    expect(picker[0]?.syncKind).toBe('synced');
-    expect(picker[1]?.syncKind).toBe('new');
   });
 });

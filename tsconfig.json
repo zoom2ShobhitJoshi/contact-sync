@@ -16,7 +16,8 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true,
     "resolveJsonModule": true,
-    "types": ["vite/client"]
+    "types": ["vite/client", "node"],
+    "paths": {"@shared/*": ["./shared/*"]}
   },
-  "include": ["src", "shared", "tests"]
+  "include": ["src", "shared", "tests/*.ts", "*.config.ts"]
 }

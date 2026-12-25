@@ -61,6 +61,12 @@ describe('explainSyncError', () => {
     );
   });
 
+  it('blames a missing folder on the folder, not on WhatsApp', () => {
+    expect(explainSyncError("ENOENT: no such file or directory, mkdir '/Volumes/USB'")).toMatch(
+      /sync folder is missing/i,
+    );
+  });
+
   it('keeps a readable message for unknown errors', () => {
     expect(explainSyncError('ECONNRESET')).toMatch(/network|connection|try again/i);
     expect(explainSyncError('weird boom')).toContain('weird boom');

@@ -1,23 +1,19 @@
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import type {MediaSyncApi} from '@shared/api';
-import {filterContacts, getApi} from './api';
+import {findContactSyncState, mergeKnownContacts} from '@shared/contact-session';
+import {defaultProgress, defaultSettings} from '@shared/sync-state';
 import type {
   AppSettings,
   ConnectionStatus,
   ContactInfo,
   SyncProgress,
 } from '@shared/types';
-import {
-  annotateContactsForPicker,
-  contactSyncKind,
-  findContactSyncState,
-  mergeKnownContacts,
-  selectionAfterQueryChange,
-  syncKindCounts,
-  syncKindLabel,
-} from '@shared/contact-session';
-import {defaultProgress, defaultSettings} from '@shared/sync-state';
-import logoUrl from './assets/logo.svg';
+import {errorMessage, getApi} from './api';
+import {ConnectScreen} from './components/ConnectScreen';
+import {FailedPage} from './components/FailedPage';
+import {Header, type Page} from './components/Header';
+import {SettingsPage} from './components/SettingsPage';
+import {SyncPage} from './components/SyncPage';
 import {DesktopOnly} from './DesktopOnly';
 
 export function App() {
@@ -29,19 +25,27 @@ export function App() {
 }
 
 function AppMain({api}: {api: MediaSyncApi}) {
+  const [loaded, setLoaded] = useState(false);
+  const [page, setPage] = useState<Page>('sync');
   const [settings, setSettings] = useState<AppSettings>(defaultSettings());
-  const [status, setStatus] = useState<ConnectionStatus>('disconnected');
+  const [status, setStatus] = useState<ConnectionStatus>('connecting');
+  /** True from the moment WhatsApp asks for a new link until it is linked. */
+  const [needsLink, setNeedsLink] = useState(false);
   const [qr, setQr] = useState<string | null>(null);
   const [contacts, setContacts] = useState<ContactInfo[]>([]);
-  const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<ContactInfo | null>(null);
-  const [startDate, setStartDate] = useState('');
   const [progress, setProgress] = useState<SyncProgress>(defaultProgress());
   const [error, setError] = useState<string | null>(null);
-  const [openList, setOpenList] = useState(false);
+  // The last contact is restored once at launch, never over the user's own choice.
+  const restoredContact = useRef(false);
 
   useEffect(() => {
     let alive = true;
+    const onStatus = (next: ConnectionStatus) => {
+      setStatus(next);
+      if (next === 'ready') setNeedsLink(false);
+      if (next === 'qr' || next === 'logged_out') setNeedsLink(true);
+    };
     (async () => {
       const [s, st, q, c, p] = await Promise.all([
         api.getSettings(),
@@ -52,27 +56,23 @@ function AppMain({api}: {api: MediaSyncApi}) {
       ]);
       if (!alive) return;
       setSettings(s);
-      setStatus(st);
+      onStatus(st);
       setQr(q);
       setContacts(c);
       setProgress(p);
-      if (s.lastContactId) {
-        const match = c.find((x) => x.id === s.lastContactId);
-        if (match) {
-          setSelected(match);
-          setQuery(match.name);
-        }
-      }
+      setLoaded(true);
       await api.startWhatsApp();
-    })().catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    })().catch((err) => {
+      if (!alive) return;
+      setLoaded(true);
+      setError(errorMessage(err));
+    });
 
     const offs = [
       api.onSettings(setSettings),
-      api.onStatus(setStatus),
+      api.onStatus(onStatus),
       api.onQr(setQr),
-      api.onContacts((list) => {
-        setContacts(list);
-      }),
+      api.onContacts(setContacts),
       api.onProgress(setProgress),
     ];
     return () => {
@@ -87,453 +87,121 @@ function AppMain({api}: {api: MediaSyncApi}) {
   );
 
   useEffect(() => {
-    if (!selected && settings.lastContactId && knownContacts.length) {
+    if (!restoredContact.current && settings.lastContactId) {
       const match = knownContacts.find((c) => c.id === settings.lastContactId);
       if (match) {
+        restoredContact.current = true;
         setSelected(match);
-        setQuery(match.name);
       }
     }
-  }, [knownContacts, settings.lastContactId, selected]);
+  }, [knownContacts, settings.lastContactId]);
 
-  const pickerContacts = useMemo(
-    () => annotateContactsForPicker(knownContacts, settings),
-    [knownContacts, settings],
+  // Follow renames, and private ids that turn out to be a known phone contact.
+  useEffect(() => {
+    if (!selected) return;
+    const match =
+      knownContacts.find((c) => c.id === selected.id) ??
+      knownContacts.find((c) => c.lid === selected.id);
+    if (match && (match.id !== selected.id || match.name !== selected.name)) {
+      setSelected(match);
+    }
+  }, [knownContacts, selected]);
+
+  const failedStates = useMemo(
+    () => Object.values(settings.contacts).filter((s) => s.failures?.length),
+    [settings.contacts],
   );
+  const failedCount = failedStates.reduce((sum, s) => sum + s.failures!.length, 0);
 
-  const filtered = useMemo(
-    () =>
-      annotateContactsForPicker(
-        filterContacts(knownContacts, query).slice(0, 40),
-        settings,
-      ),
-    [knownContacts, query, settings],
-  );
-
-  const kindCounts = useMemo(
-    () => syncKindCounts(pickerContacts),
-    [pickerContacts],
-  );
-
-  const selectedKind = selected
-    ? contactSyncKind(settings, selected.id)
-    : null;
-  const selectedState = selected
-    ? findContactSyncState(settings, selected.id)
-    : undefined;
-  const firstSync = selectedKind !== 'synced';
-  const canStartSync =
-    status === 'ready' &&
-    progress.status !== 'running' &&
-    !!selected &&
-    !!settings.rootFolder &&
-    (!firstSync || !!startDate);
-
-  async function pickFolder() {
+  /** Runs an action and shows its error, if any. */
+  async function run(action: () => Promise<unknown>) {
     setError(null);
-    const folder = await api.setRootFolder();
-    if (folder) {
-      setSettings(await api.getSettings());
+    try {
+      await action();
+    } catch (err) {
+      setError(errorMessage(err));
     }
   }
 
-  const failures =
-    (selected && settings.contacts[selected.id]?.failures) ||
-    progress.failures ||
-    [];
+  const reconnect = () => void run(() => api.startWhatsApp());
+  const pickFolder = () => void run(() => api.setRootFolder());
+  const retry = (contact: {id: string; name: string}) =>
+    void run(() => api.retryFailed({contactId: contact.id, contactName: contact.name}));
 
-  async function runSync() {
-    setError(null);
-    if (!selected) {
-      setError('Select a contact first');
-      return;
-    }
-    if (!settings.rootFolder) {
-      setError('Choose a root folder first');
-      return;
-    }
-    if (firstSync && !startDate) {
-      setError('Pick the date to start syncing from');
-      return;
-    }
-    try {
-      await api.syncContact({
-        contactId: selected.id,
-        contactName: selected.name,
-        startDateIso: firstSync ? startDate : undefined,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+  if (!loaded) {
+    return <div className="connect on-hero" />;
   }
-
-  async function retryFailed() {
-    setError(null);
-    if (!selected) {
-      setError('Select a contact first');
-      return;
-    }
-    try {
-      await api.retryFailed({
-        contactId: selected.id,
-        contactName: selected.name,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+  if (needsLink || (status !== 'ready' && knownContacts.length === 0)) {
+    return <ConnectScreen status={status} qr={qr} error={error} onRefresh={reconnect} />;
   }
 
   return (
-    <div className="app">
-      <header className="brand">
-        <div className="brand-row">
-          <img
-            className="brand-logo"
-            src={logoUrl}
-            width={56}
-            height={56}
-            alt="Contact Sync"
+    <>
+      <Header
+        page={page}
+        onPage={(next) => {
+          setError(null);
+          setPage(next);
+          window.scrollTo(0, 0);
+        }}
+        status={status}
+        failedCount={failedCount}
+      />
+      <main className="page" key={page}>
+        {page === 'sync' && (
+          <SyncPage
+            settings={settings}
+            status={status}
+            contacts={knownContacts}
+            selected={selected}
+            selectedState={
+              selected ? findContactSyncState(settings, selected.id) : undefined
+            }
+            progress={progress}
+            error={error}
+            onSelect={(contact) => {
+              restoredContact.current = true;
+              setError(null);
+              setSelected(contact);
+            }}
+            onSync={(startDateIso) => {
+              if (!selected) return;
+              void run(() =>
+                api.syncContact({
+                  contactId: selected.id,
+                  contactName: selected.name,
+                  startDateIso,
+                }),
+              );
+            }}
+            onStop={() => void run(() => api.cancelSync())}
+            onRetry={retry}
+            onPickFolder={pickFolder}
+            onReconnect={reconnect}
           />
-          <div className="brand-mark">Contact Sync</div>
-        </div>
-        <p>
-          Pull photos, videos, documents, and voice notes from one WhatsApp
-          contact into local folders — resume where you left off every time you
-          open the app.
-        </p>
-      </header>
-
-      <div className="shell">
-        <section className="panel">
-          <div className="row" style={{justifyContent: 'space-between'}}>
-            <div>
-              <h2>WhatsApp link</h2>
-              <p className="hint" style={{marginBottom: 0}}>
-                Scan once with WhatsApp → Linked devices. Session stays on this
-                computer.
-              </p>
-            </div>
-            <div className={`status-pill`}>
-              <span className={`status-dot ${status}`} />
-              {labelForStatus(status)}
-            </div>
-          </div>
-
-          {(status === 'qr' || status === 'connecting' || (status !== 'ready' && qr)) && (
-            <div className="qr-wrap" style={{marginTop: 16}}>
-              <div className="qr-frame">
-                {qr ? (
-                  <img src={qr} alt="WhatsApp QR code" />
-                ) : (
-                  <div className="qr-placeholder">Waiting for QR…</div>
-                )}
-              </div>
-              <div>
-                <p className="hint">
-                  Open WhatsApp on your phone → Settings → Linked devices → Link
-                  a device, then scan this code.
-                </p>
-                <button className="btn btn-ghost" type="button" onClick={() => api.startWhatsApp()}>
-                  Refresh connection
-                </button>
-              </div>
-            </div>
-          )}
-
-          {status === 'ready' && (
-            <p className="banner" style={{marginTop: 16}}>
-              Connected. Choose a folder and contact, then sync.
-            </p>
-          )}
-        </section>
-
-        <section className="panel">
-          <h2>Local storage</h2>
-          <p className="hint">
-            Files land under{' '}
-            <code>&lt;root&gt;/&lt;Contact&gt;/photos|videos|documents|audio</code>.
-            The root folder is remembered for next launches.
-          </p>
-          <div className="row">
-            <button className="btn btn-ghost" type="button" onClick={pickFolder}>
-              {settings.rootFolder ? 'Change folder' : 'Choose folder'}
-            </button>
-            <div className="path">
-              {settings.rootFolder ?? 'No folder selected yet'}
-            </div>
-          </div>
-          <ul className="folder-tree" style={{marginTop: 14}}>
-            <li>photos — images, GIFs, stickers</li>
-            <li>videos — regular videos</li>
-            <li>documents — PDF, Office, zip, and other files</li>
-            <li>audio — voice notes and audio</li>
-          </ul>
-        </section>
-
-        <section className="panel">
-          <h2>Contact & sync</h2>
-          <p className="hint">
-            Search your chats, pick a contact, and sync. Switching contacts keeps
-            each person’s folder and history separate.
-          </p>
-
-          {status === 'ready' && knownContacts.length > 0 && (
-            <div className="sync-legend" aria-live="polite">
-              <span className="sync-legend-item">
-                <span className="sync-badge synced">{syncKindLabel('synced')}</span>
-                Already set up here ({kindCounts.synced}) — resumes without a
-                start date
-              </span>
-              <span className="sync-legend-item">
-                <span className="sync-badge new">{syncKindLabel('new')}</span>
-                New to sync ({kindCounts.new}) — pick a start date first
-              </span>
-            </div>
-          )}
-
-          <div className="row">
-            <label className="field contact-list">
-              Contact
-              <input
-                value={query}
-                placeholder="Search by name or number"
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setQuery(next);
-                  setOpenList(true);
-                  setSelected(selectionAfterQueryChange(selected, next));
-                }}
-                onFocus={() => setOpenList(true)}
-                disabled={status !== 'ready'}
-              />
-              {openList && status === 'ready' && (
-                <div className="dropdown" role="listbox">
-                  {filtered.length === 0 ? (
-                    <div className="dropdown-empty">
-                      No contacts match. Wait for WhatsApp to sync chats, or
-                      clear the search.
-                    </div>
-                  ) : (
-                    <>
-                      {filtered.some((c) => c.syncKind === 'synced') && (
-                        <div className="dropdown-group">Already synced</div>
-                      )}
-                      {filtered
-                        .filter((c) => c.syncKind === 'synced')
-                        .map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            className="dropdown-contact"
-                            aria-selected={selected?.id === c.id}
-                            onClick={() => {
-                              setSelected(c);
-                              setQuery(c.name);
-                              setOpenList(false);
-                              setStartDate('');
-                              setError(null);
-                            }}
-                          >
-                            <span className="dropdown-contact-main">
-                              <span className="dropdown-contact-name">{c.name}</span>
-                              <span className="sync-badge synced">
-                                {syncKindLabel('synced')}
-                              </span>
-                            </span>
-                            <span className="dropdown-contact-meta">
-                              {c.phone ?? c.id}
-                            </span>
-                          </button>
-                        ))}
-                      {filtered.some((c) => c.syncKind === 'new') && (
-                        <div className="dropdown-group">New to sync</div>
-                      )}
-                      {filtered
-                        .filter((c) => c.syncKind === 'new')
-                        .map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            className="dropdown-contact"
-                            aria-selected={selected?.id === c.id}
-                            onClick={() => {
-                              setSelected(c);
-                              setQuery(c.name);
-                              setOpenList(false);
-                              setStartDate('');
-                              setError(null);
-                            }}
-                          >
-                            <span className="dropdown-contact-main">
-                              <span className="dropdown-contact-name">{c.name}</span>
-                              <span className="sync-badge new">
-                                {syncKindLabel('new')}
-                              </span>
-                            </span>
-                            <span className="dropdown-contact-meta">
-                              {c.phone ?? c.id}
-                            </span>
-                          </button>
-                        ))}
-                    </>
-                  )}
-                </div>
-              )}
-            </label>
-
-            {selected && (
-              <button
-                className="btn btn-ghost"
-                type="button"
-                onClick={() => {
-                  setSelected(null);
-                  setQuery('');
-                  setOpenList(true);
-                  setStartDate('');
-                }}
-              >
-                Change contact
-              </button>
-            )}
-
-            {selected && firstSync && (
-              <label className="field" style={{flex: '0 1 180px'}}>
-                Start from (received on/after)
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                />
-              </label>
-            )}
-          </div>
-
-          {status === 'ready' && knownContacts.length === 0 && (
-            <p className="banner" style={{marginTop: 12}}>
-              No chats loaded yet. Keep the app open a minute while WhatsApp
-              syncs your contact list, then search again.
-            </p>
-          )}
-
-          {selected && firstSync && (
-            <p className="banner warn">
-              <span className="sync-badge new">{syncKindLabel('new')}</span>{' '}
-              {selected.name} has not been synced on this computer yet. Choose a
-              start date above, then press Start sync.
-            </p>
-          )}
-
-          {selected && !firstSync && (
-            <p className="banner">
-              <span className="sync-badge synced">{syncKindLabel('synced')}</span>{' '}
-              Resume for {selected.name}
-              {selectedState?.lastSyncedAtIso
-                ? `: last sync ${new Date(
-                    selectedState.lastSyncedAtIso,
-                  ).toLocaleString()}`
-                : ''}
-              . Only new media since then will download — no start date needed.
-            </p>
-          )}
-
-          <div className="row" style={{marginTop: 14}}>
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={runSync}
-              disabled={!canStartSync}
-              title={
-                !selected
-                  ? 'Select a contact first'
-                  : firstSync && !startDate
-                    ? 'Pick a start date for this new contact'
-                    : !settings.rootFolder
-                      ? 'Choose a root folder first'
-                      : undefined
-              }
-            >
-              {progress.status === 'running' ? 'Syncing…' : 'Start sync'}
-            </button>
-            {failures.length > 0 && (
-              <button
-                className="btn btn-ghost"
-                type="button"
-                onClick={retryFailed}
-                disabled={progress.status === 'running' || status !== 'ready'}
-              >
-                Retry failed ({failures.length})
-              </button>
-            )}
-            {selected && (
-              <span className="path">
-                Saving to …/{selected.name}/
-              </span>
-            )}
-          </div>
-
-          <div className="progress-grid">
-            <div className="stat">
-              <strong>{progress.scanned}</strong>
-              <span>Scanned</span>
-            </div>
-            <div className="stat">
-              <strong>{progress.downloaded}</strong>
-              <span>Downloaded</span>
-            </div>
-            <div className="stat">
-              <strong>{progress.skipped}</strong>
-              <span>Skipped</span>
-            </div>
-            <div className="stat">
-              <strong>{Math.max(progress.failed, failures.length)}</strong>
-              <span>Failed</span>
-            </div>
-          </div>
-
-          {(progress.message || error) && (
-            <div className={`banner ${error || progress.status === 'error' ? 'error' : ''}`}>
-              {error ?? progress.message}
-              {progress.currentFile ? ` · ${progress.currentFile}` : ''}
-            </div>
-          )}
-
-          {failures.length > 0 && (
-            <div className="failure-panel">
-              <h3>Failed downloads</h3>
-              <p className="hint">
-                Each item shows why it failed. Retry only these without
-                re-scanning everything.
-              </p>
-              <ul className="failure-list">
-                {failures.map((f) => (
-                  <li key={f.messageId}>
-                    <div className="failure-file">
-                      <strong>{f.fileName}</strong>
-                      <span className="failure-kind">{f.kind}</span>
-                    </div>
-                    <div className="failure-error">{f.error}</div>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>
-      </div>
-    </div>
+        )}
+        {page === 'failed' && (
+          <FailedPage
+            states={failedStates}
+            canRetry={status === 'ready' && progress.status !== 'running'}
+            error={error}
+            onRetry={retry}
+          />
+        )}
+        {page === 'settings' && (
+          <SettingsPage
+            rootFolder={settings.rootFolder}
+            status={status}
+            busy={progress.status === 'running'}
+            error={error}
+            onPickFolder={pickFolder}
+            onUnlink={() => {
+              setPage('sync');
+              void run(() => api.logout());
+            }}
+          />
+        )}
+      </main>
+    </>
   );
-}
-
-function labelForStatus(status: ConnectionStatus): string {
-  switch (status) {
-    case 'ready':
-      return 'Connected';
-    case 'qr':
-      return 'Scan QR code';
-    case 'connecting':
-      return 'Connecting…';
-    case 'logged_out':
-      return 'Logged out';
-    default:
-      return 'Disconnected';
-  }
 }

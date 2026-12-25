@@ -20,14 +20,16 @@
     "dev:electron": "npm run dev",
     "electron:wait": "wait-on http://127.0.0.1:3847 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:3847 electron .",
     "build": "npm run build:electron && vite build",
-    "build:electron": "tsc -p tsconfig.node.json",
+    "build:electron": "node -e \"fs.rmSync('dist-electron',{recursive:true,force:true})\" && tsc -p tsconfig.node.json",
     "dist": "npm run build && electron-builder --publish never",
     "dist:mac": "npm run build && electron-builder --mac --publish never",
     "dist:win": "npm run build && electron-builder --win --publish never",
     "dist:dir": "npm run build && electron-builder --dir --publish never",
     "test": "vitest run",
     "test:watch": "vitest",
-    "start": "electron ."
+    "test:electron": "npm run build && electron tests/electron-smoke",
+    "start": "electron .",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json --noEmit"
   },
   "build": {
     "appId": "com.contactsync.app",
@@ -55,8 +57,20 @@
       "category": "public.app-category.utilities",
       "icon": "build/icons/icon.png",
       "target": [
-        "dmg",
-        "zip"
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
       ],
       "identity": null,
       "hardenedRuntime": false,
@@ -105,7 +119,8 @@
       "target": [
         "AppImage"
       ]
-    }
+    },
+    "afterPack": "scripts/after-pack.cjs"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
@@ -114,6 +129,7 @@
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
+    "@fontsource-variable/hanken-grotesk": "^5.3.1",
     "@types/node": "^22.20.5",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.0.10",
@@ -121,13 +137,14 @@
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",
-    "electron": "^35.7.5",
-    "electron-builder": "^25.1.8",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "lucide-react": "^1.96.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "^5.8.2",
     "vite": "^6.2.1",
-    "vitest": "^3.0.8",
+    "vitest": "^5.1.2",
     "wait-on": "^8.0.3"
   }
 }

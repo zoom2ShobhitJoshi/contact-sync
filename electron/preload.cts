@@ -1,5 +1,6 @@
 import {contextBridge, ipcRenderer} from 'electron';
-import type {MediaSyncApi} from '../shared/api.js';
+// Sandboxed preload scripts must be CommonJS, hence the .cts extension.
+import type {MediaSyncApi} from '../shared/api.js' with {'resolution-mode': 'import'};
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T) => cb(payload);
@@ -18,6 +19,7 @@ const api: MediaSyncApi = {
   logout: () => ipcRenderer.invoke('wa:logout'),
   syncContact: (payload) => ipcRenderer.invoke('sync:start', payload),
   retryFailed: (payload) => ipcRenderer.invoke('sync:retry-failed', payload),
+  cancelSync: () => ipcRenderer.invoke('sync:cancel'),
   onStatus: (cb) => subscribe('wa:status', cb),
   onQr: (cb) => subscribe('wa:qr', cb),
   onContacts: (cb) => subscribe('wa:contacts', cb),

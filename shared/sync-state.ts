@@ -4,6 +4,8 @@ import type {
   SyncFailure,
   SyncProgress,
 } from './types.js';
+import {jidUser} from './jids.js';
+import {contactFolderName} from './paths.js';
 
 export function defaultSettings(): AppSettings {
   return {
@@ -36,6 +38,92 @@ export function needsStartDate(settings: AppSettings, contactId: string): boolea
   return !state?.startDateIso;
 }
 
+/**
+ * Folder for a contact: the stored one, or a new one that no other contact uses.
+ */
+export function contactFolder(
+  settings: AppSettings,
+  contactId: string,
+  contactName: string,
+): string {
+  const existing = settings.contacts[contactId];
+  if (existing?.folderName) {
+    return existing.folderName;
+  }
+  // State from older versions has no folderName; its files are under contactName.
+  const base = contactFolderName(existing?.contactName ?? contactName, contactId);
+  const taken = Object.values(settings.contacts).some((other) => {
+    if (other.contactId === contactId) {
+      return false;
+    }
+    const folder =
+      other.folderName ??
+      (existing ? undefined : contactFolderName(other.contactName, other.contactId));
+    return folder?.toLowerCase() === base.toLowerCase();
+  });
+  return taken ? contactFolderName(`${base} (${jidUser(contactId)})`, contactId) : base;
+}
+
+export function setStartDate(
+  settings: AppSettings,
+  contactId: string,
+  startDateIso: string,
+): AppSettings {
+  const existing = settings.contacts[contactId];
+  if (!existing) {
+    return settings;
+  }
+  return {
+    ...settings,
+    contacts: {...settings.contacts, [contactId]: {...existing, startDateIso}},
+  };
+}
+
+/** Moves sync state to a contact's other id, merging if both have history. */
+export function moveContactState(
+  settings: AppSettings,
+  fromId: string,
+  toId: string,
+): AppSettings {
+  const from = settings.contacts[fromId];
+  const lastContactId =
+    settings.lastContactId === fromId ? toId : settings.lastContactId;
+  if (!from) {
+    return lastContactId === settings.lastContactId
+      ? settings
+      : {...settings, lastContactId};
+  }
+  const {[fromId]: _moved, ...rest} = settings.contacts;
+  const to = rest[toId];
+  const downloadedIds = [...new Set([...(to?.downloadedIds ?? []), ...from.downloadedIds])];
+  const done = new Set(downloadedIds);
+  const failures = new Map(
+    [...(from.failures ?? []), ...(to?.failures ?? [])]
+      .filter((f) => !done.has(f.messageId))
+      .map((f) => [f.messageId, f]),
+  );
+  const merged: ContactSyncState = {
+    ...from,
+    ...to,
+    contactId: toId,
+    folderName: to
+      ? contactFolder(settings, toId, to.contactName)
+      : contactFolder(settings, fromId, from.contactName),
+    startDateIso:
+      [from.startDateIso, to?.startDateIso].filter(Boolean).sort()[0] ?? '',
+    lastMessageTimestamp:
+      Math.max(from.lastMessageTimestamp ?? 0, to?.lastMessageTimestamp ?? 0) ||
+      undefined,
+    lastSyncedAtIso: [from.lastSyncedAtIso, to?.lastSyncedAtIso]
+      .filter(Boolean)
+      .sort()
+      .at(-1),
+    downloadedIds,
+    failures: [...failures.values()],
+  };
+  return {...settings, lastContactId, contacts: {...rest, [toId]: merged}};
+}
+
 export function ensureContactState(
   settings: AppSettings,
   contactId: string,
@@ -43,16 +131,19 @@ export function ensureContactState(
   startDateIso: string,
 ): AppSettings {
   const existing = settings.contacts[contactId];
+  const folderName = contactFolder(settings, contactId, contactName);
   const next: ContactSyncState = existing
     ? {
         ...existing,
         contactName,
+        folderName,
         startDateIso: existing.startDateIso || startDateIso,
         failures: existing.failures ?? [],
       }
     : {
         contactId,
         contactName,
+        folderName,
         startDateIso,
         downloadedIds: [],
         failures: [],
@@ -155,14 +246,17 @@ export function explainSyncError(raw: string): string {
   const text = raw.trim();
   const lower = text.toLowerCase();
 
+  if (lower.includes('enoent')) {
+    return 'The sync folder is missing. Reconnect the drive or choose another folder.';
+  }
+
   if (
-    lower.includes('404') ||
+    /\b(404|410)\b/.test(lower) ||
     lower.includes('not found') ||
     lower.includes('no longer available') ||
     lower.includes('media not available') ||
     lower.includes('gone') ||
-    lower.includes('expired') ||
-    lower.includes('enoent')
+    lower.includes('expired')
   ) {
     return 'Media is no longer available on WhatsApp (often too old or never opened).';
   }
@@ -182,7 +276,12 @@ export function explainSyncError(raw: string): string {
     return 'Not enough disk space to save this file.';
   }
 
-  if (lower.includes('eacces') || lower.includes('permission')) {
+  if (
+    lower.includes('eacces') ||
+    lower.includes('eperm') ||
+    lower.includes('erofs') ||
+    lower.includes('permission')
+  ) {
     return 'Permission denied writing to the sync folder.';
   }
 
