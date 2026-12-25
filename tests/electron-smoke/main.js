@@ -77,6 +77,10 @@ app
   .catch((err) => console.error('Electron smoke test failed:', err))
   .finally(() => {
     clearTimeout(timeout);
-    fs.rmSync(userData, {recursive: true, force: true});
+    try {
+      fs.rmSync(userData, {recursive: true, force: true});
+    } catch {
+      // Windows keeps the profile locked while Electron runs; leave it in temp.
+    }
     app.exit(code);
   });
