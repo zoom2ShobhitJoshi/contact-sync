@@ -494,7 +494,7 @@ export class WhatsAppClient {
     sock.ev.flush();
     if (this.addressBook.size === 0) {
       throw new Error(
-        'WhatsApp did not send any names. Open WhatsApp on your phone and try again. If that does not help, unlink this computer in Settings and link it again.',
+        'WhatsApp did not send any names. Open it on your phone and try again, or link this computer again in Settings.',
       );
     }
     this.addressBookLoaded = true;

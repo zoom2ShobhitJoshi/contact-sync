@@ -38,7 +38,7 @@ function AppMain({api}: {api: MediaSyncApi}) {
   const [progress, setProgress] = useState<SyncProgress>(defaultProgress());
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshNote, setRefreshNote] = useState<string | null>(null);
+  const [refreshNote, setRefreshNote] = useState<{text: string; failed: boolean} | null>(null);
   // The last contact is restored once at launch, never over the user's own choice.
   const restoredContact = useRef(false);
 
@@ -136,9 +136,12 @@ function AppMain({api}: {api: MediaSyncApi}) {
       setRefreshNote(null);
       try {
         const count = await api.refreshContacts();
-        setRefreshNote(`Loaded ${count.toLocaleString()} contact names.`);
+        setRefreshNote({
+          text: `Loaded ${count.toLocaleString()} contact names.`,
+          failed: false,
+        });
       } catch (err) {
-        setRefreshNote(errorMessage(err));
+        setRefreshNote({text: errorMessage(err), failed: true});
       } finally {
         setRefreshing(false);
       }

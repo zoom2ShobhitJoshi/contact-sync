@@ -1,7 +1,7 @@
 {
   "name": "contact-sync",
   "productName": "Contact Sync",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Sync photos, videos, documents, and audio from a WhatsApp contact to local folders",
   "author": "Contact Sync",
   "license": "MIT",

@@ -48,7 +48,9 @@ export function ConnectScreen({
               <RefreshCw size={16} /> Refresh
             </button>
           </div>
-          {error && <p className="notice notice-error">{error}</p>}
+          <p className="connect-error is-danger" role="status">
+            {error}
+          </p>
         </div>
       </main>
     </div>

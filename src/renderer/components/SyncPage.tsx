@@ -11,6 +11,7 @@ import type {
   SyncProgress,
 } from '@shared/types';
 import {Wave} from './ConnectScreen';
+import {PageHead} from './PageHead';
 
 const PAGE_SIZE = 40;
 
@@ -32,7 +33,7 @@ export interface SyncPageProps {
   onReconnect: () => void;
   refreshing: boolean;
   /** Result of the last contact refresh. */
-  refreshNote: string | null;
+  refreshNote: {text: string; failed: boolean} | null;
   onRefreshContacts: () => void;
 }
 
@@ -51,29 +52,32 @@ export function SyncPage(props: SyncPageProps) {
 
   return (
     <>
-      <div className="page-head page-head-row">
-        <div>
-          <h1>Sync</h1>
-          <p>Pick a contact to save the media they sent you.</p>
-        </div>
-        <div className="refresh">
-          <button
-            className="btn btn-outline"
-            type="button"
-            disabled={
-              props.refreshing ||
-              status !== 'ready' ||
-              props.arriving ||
-              progress.status === 'running'
-            }
-            onClick={props.onRefreshContacts}
-          >
-            <RefreshCw size={16} />
-            {props.refreshing ? 'Loading names…' : 'Refresh contacts'}
-          </button>
-          {props.refreshNote && <p role="status">{props.refreshNote}</p>}
-        </div>
-      </div>
+      <PageHead
+        title="Sync"
+        text={
+          status !== 'ready'
+            ? 'Not connected to WhatsApp yet. You can sync once it reconnects.'
+            : (props.refreshNote?.text ?? 'Pick a contact to save the media they sent you.')
+        }
+        error={status === 'ready' && props.refreshNote?.failed ? props.refreshNote.text : null}
+        action={
+          status !== 'ready' ? (
+            <button className="btn btn-outline" type="button" onClick={props.onReconnect}>
+              <RefreshCw size={16} /> Reconnect
+            </button>
+          ) : (
+            <button
+              className="btn btn-outline"
+              type="button"
+              disabled={props.refreshing || props.arriving || progress.status === 'running'}
+              onClick={props.onRefreshContacts}
+            >
+              <RefreshCw size={16} />
+              {props.refreshing ? 'Loading names…' : 'Refresh contacts'}
+            </button>
+          )
+        }
+      />
 
       <form
         className="search on-hero"
@@ -104,15 +108,6 @@ export function SyncPage(props: SyncPageProps) {
           </button>
         )}
       </form>
-
-      {status !== 'ready' && (
-        <div className="notice">
-          <span>Not connected to WhatsApp yet. Syncing starts once it reconnects.</span>
-          <button className="btn btn-outline" type="button" onClick={props.onReconnect}>
-            <RefreshCw size={16} /> Reconnect
-          </button>
-        </div>
-      )}
 
       <div className="board">
         <ContactColumn
@@ -242,7 +237,11 @@ function ContactPanel({
     action = (
       <button className="btn btn-outline btn-big" type="button" onClick={onStop}>
         <Square size={16} fill="currentColor" />
-        {mine ? 'Stop' : `Stop syncing ${progress.contactName && progress.contactId ? contactLabel(progress.contactName, progress.contactId) : 'other contact'}`}
+        <span>
+          {mine || !progress.contactName || !progress.contactId
+            ? 'Stop'
+            : `Stop syncing ${contactLabel(progress.contactName, progress.contactId)}`}
+        </span>
       </button>
     );
   } else if (!settings.rootFolder) {
@@ -264,8 +263,20 @@ function ContactPanel({
     );
   }
 
-  const message = error ?? stats.message;
   const isError = Boolean(error) || stats.status === 'error';
+  let message = error ?? stats.message;
+  if (!error && stats.status === 'error' && stats.error) {
+    message = `${stats.message}: ${stats.error}`;
+  } else if (receiving && !running && !isError) {
+    message =
+      'WhatsApp is still sending messages, so newer files may not be saved yet. You can sync once they have all arrived.';
+  } else if (!message) {
+    message = !settings.rootFolder
+      ? 'First, choose the folder to save files in.'
+      : startDate
+        ? 'Press Start sync to save new files.'
+        : 'Pick the first day to save files from.';
+  }
 
   return (
     <aside className="panel on-hero" aria-label={label}>
@@ -293,27 +304,12 @@ function ContactPanel({
       </label>
 
       {action}
-      {((running && mine) || (receiving && !running)) && (
-        <div className="bar" aria-hidden>
-          <i className="slide-bar" />
-        </div>
-      )}
-      {receiving && !running && settings.rootFolder && (
-        <p className="panel-message" role="status">
-          WhatsApp is still sending messages, so newer files may not be saved yet. You
-          can sync once they have all arrived.
-        </p>
-      )}
-
-      {message && (!receiving || running || isError) && (
-        <p
-          className={isError ? 'panel-message is-danger' : 'panel-message'}
-          role="status"
-        >
-          {message}
-          {!error && stats.status === 'error' && stats.error ? `: ${stats.error}` : ''}
-        </p>
-      )}
+      <div className="bar" aria-hidden>
+        {((running && mine) || (receiving && !running)) && <i className="slide-bar" />}
+      </div>
+      <p className={isError ? 'panel-message is-danger' : 'panel-message'} role="status">
+        {message}
+      </p>
 
       <dl className="stats">
         <Stat label="Saved now" value={stats.downloaded} />
@@ -336,7 +332,7 @@ function ContactPanel({
       {settings.rootFolder && (
         <p className="panel-path">
           <FolderOpen size={14} />
-          <span>…/{contactFolder(settings, selected.id, selected.name)}/</span>
+          <span className="codes">…/{contactFolder(settings, selected.id, selected.name)}/</span>
         </p>
       )}
     </aside>

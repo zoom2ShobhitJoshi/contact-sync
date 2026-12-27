@@ -26,8 +26,8 @@ Pushing a version tag to GitHub triggers Actions, which builds **macOS (.dmg)** 
 git push github main
 
 # Create and push a version tag (v + the version in package.json)
-git tag v2.0.1
-git push github v2.0.1
+git tag v2.0.2
+git push github v2.0.2
 ```
 
 Watch the build: https://github.com/zoom2ShobhitJoshi/contact-sync/actions  

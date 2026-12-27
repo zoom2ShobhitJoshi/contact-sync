@@ -37,9 +37,10 @@ export function Header({
     <header className="topbar on-hero">
       <div className="topbar-inner">
         <Brand />
+        {/* Beside the brand, so its changing length moves nothing else. */}
+        <StatusLabel status={status} arriving={arriving} />
         <Nav page={page} onPage={onPage} failedCount={failedCount} />
         <ThemeToggle />
-        <StatusLabel status={status} arriving={arriving} />
       </div>
     </header>
   );

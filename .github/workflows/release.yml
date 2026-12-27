@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag; must match package.json (example: v2.0.1)'
+        description: 'Release version tag; must match package.json (example: v2.0.2)'
         required: true
 
 permissions:

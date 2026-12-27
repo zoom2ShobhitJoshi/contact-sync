@@ -1,13 +1,15 @@
 import {useState} from 'react';
-import {FileText, Film, FolderOpen, Image, Mic} from 'lucide-react';
-import type {ConnectionStatus} from '@shared/types';
+import {FolderOpen} from 'lucide-react';
+import type {ConnectionStatus, MediaKind} from '@shared/types';
 import {StatusLabel} from './Header';
+import {KindIcon} from './KindIcon';
+import {PageHead} from './PageHead';
 
-const FOLDERS = [
-  {icon: Image, name: 'photos', holds: 'Images, GIFs and stickers'},
-  {icon: Film, name: 'videos', holds: 'Videos and round video notes'},
-  {icon: FileText, name: 'documents', holds: 'PDF, Office, zip and more'},
-  {icon: Mic, name: 'audio', holds: 'Voice notes and audio'},
+const FOLDERS: Array<{name: MediaKind; holds: string}> = [
+  {name: 'photos', holds: 'Images, GIFs and stickers'},
+  {name: 'videos', holds: 'Videos and round video notes'},
+  {name: 'documents', holds: 'PDF, Office, zip and more'},
+  {name: 'audio', holds: 'Voice notes and audio'},
 ];
 
 export function SettingsPage({
@@ -28,17 +30,17 @@ export function SettingsPage({
   const [confirming, setConfirming] = useState(false);
   return (
     <>
-      <div className="page-head">
-        <h1>Settings</h1>
-        <p>Where files go, and the WhatsApp link on this computer.</p>
-      </div>
-      {error && <p className="notice notice-error">{error}</p>}
+      <PageHead
+        title="Settings"
+        text="Where files go, and the WhatsApp link on this computer."
+        error={error}
+      />
       <div className="stack">
         <section className="card">
           <div className="card-head">
             <div>
               <h2>Sync folder</h2>
-              <p className="path">{rootFolder ?? 'No folder chosen yet'}</p>
+              <p className="path codes">{rootFolder ?? 'No folder chosen yet'}</p>
             </div>
             <button className="btn btn-primary" type="button" onClick={onPickFolder}>
               <FolderOpen size={16} /> {rootFolder ? 'Change' : 'Choose a folder'}
@@ -46,9 +48,9 @@ export function SettingsPage({
           </div>
           <p className="muted">Each contact gets a folder of their own, sorted like this:</p>
           <ul className="folders">
-            {FOLDERS.map(({icon: Icon, name, holds}) => (
+            {FOLDERS.map(({name, holds}) => (
               <li key={name}>
-                <Icon size={20} />
+                <KindIcon kind={name} />
                 <strong>{name}</strong>
                 <span>{holds}</span>
               </li>

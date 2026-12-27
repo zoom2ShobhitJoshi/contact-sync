@@ -1,6 +1,8 @@
 import {CircleCheck, RotateCcw} from 'lucide-react';
 import {contactLabel} from '@shared/jids';
 import type {ContactSyncState} from '@shared/types';
+import {KindIcon} from './KindIcon';
+import {PageHead} from './PageHead';
 
 export function FailedPage({
   states,
@@ -16,11 +18,7 @@ export function FailedPage({
 }) {
   return (
     <>
-      <div className="page-head">
-        <h1>Failed</h1>
-        <p>Files that could not be saved, and why.</p>
-      </div>
-      {error && <p className="notice notice-error">{error}</p>}
+      <PageHead title="Failed" text="Files that could not be saved, and why." error={error} />
       {states.length === 0 ? (
         <div className="empty">
           <CircleCheck size={28} />
@@ -46,8 +44,8 @@ export function FailedPage({
               <ul className="failures">
                 {state.failures!.map((failure) => (
                   <li key={failure.messageId}>
-                    <i className="kind-bar" data-kind={failure.kind} />
-                    <strong>{failure.fileName}</strong>
+                    <KindIcon kind={failure.kind} />
+                    <strong className="codes">{failure.fileName}</strong>
                     <span className="is-danger">{failure.error}</span>
                   </li>
                 ))}
