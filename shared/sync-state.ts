@@ -241,24 +241,32 @@ export function clearFailure(
   };
 }
 
+export const PHONE_DID_NOT_ANSWER =
+  'The link to this file expired and your phone did not answer. Open WhatsApp on your phone, then retry.';
+
 /** Turns raw download errors into short user-facing reasons. */
 export function explainSyncError(raw: string): string {
   const text = raw.trim();
   const lower = text.toLowerCase();
+
+  if (text === PHONE_DID_NOT_ANSWER) {
+    return text;
+  }
 
   if (lower.includes('enoent')) {
     return 'The sync folder is missing. Reconnect the drive or choose another folder.';
   }
 
   if (
-    /\b(404|410)\b/.test(lower) ||
+    /\b(403|404|410)\b/.test(lower) ||
+    lower.includes('re-upload') ||
     lower.includes('not found') ||
     lower.includes('no longer available') ||
     lower.includes('media not available') ||
     lower.includes('gone') ||
     lower.includes('expired')
   ) {
-    return 'Media is no longer available on WhatsApp (often too old or never opened).';
+    return 'Media is no longer available on WhatsApp or on your phone (often too old or deleted).';
   }
 
   if (

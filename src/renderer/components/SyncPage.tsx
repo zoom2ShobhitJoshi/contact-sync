@@ -16,6 +16,8 @@ const PAGE_SIZE = 40;
 export interface SyncPageProps {
   settings: AppSettings;
   status: ConnectionStatus;
+  /** WhatsApp is still delivering messages, so a sync now would miss some. */
+  arriving: boolean;
   contacts: ContactInfo[];
   selected: ContactInfo | null;
   selectedState: ContactSyncState | undefined;
@@ -191,6 +193,7 @@ function ContactColumn({
 function ContactPanel({
   settings,
   status,
+  arriving,
   selected,
   selectedState,
   progress,
@@ -207,6 +210,7 @@ function ContactPanel({
   const mine = progress.contactId === selected.id;
   const stats = mine ? progress : defaultProgress();
   const failed = selectedState?.failures?.length ?? 0;
+  const receiving = status === 'ready' && arriving;
 
   let action: ReactNode;
   if (running) {
@@ -227,10 +231,10 @@ function ContactPanel({
       <button
         className="btn btn-accent btn-big"
         type="button"
-        disabled={status !== 'ready' || !startDate}
+        disabled={status !== 'ready' || arriving || !startDate}
         onClick={() => onSync(startDate === savedDate ? undefined : startDate)}
       >
-        Start sync
+        {receiving ? 'Getting new messages…' : 'Start sync'}
       </button>
     );
   }
@@ -264,13 +268,19 @@ function ContactPanel({
       </label>
 
       {action}
-      {running && mine && (
+      {((running && mine) || (receiving && !running)) && (
         <div className="bar" aria-hidden>
           <i className="slide-bar" />
         </div>
       )}
+      {receiving && !running && settings.rootFolder && (
+        <p className="panel-message" role="status">
+          WhatsApp is still sending messages, so newer files may not be saved yet. You
+          can sync once they have all arrived.
+        </p>
+      )}
 
-      {message && (
+      {message && (!receiving || running || isError) && (
         <p
           className={isError ? 'panel-message is-danger' : 'panel-message'}
           role="status"
@@ -291,7 +301,7 @@ function ContactPanel({
         <button
           className="btn btn-outline"
           type="button"
-          disabled={running || status !== 'ready'}
+          disabled={running || arriving || status !== 'ready'}
           onClick={() => onRetry(selected)}
         >
           <RotateCcw size={16} /> Retry {failed} failed

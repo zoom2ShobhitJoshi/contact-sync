@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag; must match package.json (example: v1.0.8)'
+        description: 'Release version tag; must match package.json (example: v2.0.0)'
         required: true
 
 permissions:
@@ -57,6 +57,14 @@ jobs:
         run: npx electron-builder ${{ matrix.eb_args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      # Without its own resources the program shows Electron's name and logo.
+      - name: Check the Windows program carries our name
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = (Get-Item 'release/win-unpacked/Contact Sync.exe').VersionInfo.ProductName
+          if ($name -ne 'Contact Sync') { throw "Product name is '$name'" }
 
       - name: List packaged files
         if: always()

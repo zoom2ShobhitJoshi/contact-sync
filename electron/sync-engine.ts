@@ -77,6 +77,7 @@ export class SyncEngine {
     const startMs = startOfLocalDayMs(startIso);
 
     await this.run(contactId, contactName, 'Scanning messages…', 'Sync failed', async (signal) => {
+      await this.waitForMissedMessages(signal);
       // Give WhatsApp a moment to deliver history after reconnect.
       if (this.client.getMessagesForContact(contactId).length === 0) {
         this.update({message: 'Waiting for WhatsApp chat history…'});
@@ -88,13 +89,23 @@ export class SyncEngine {
 
       const reachedStart = await this.loadHistoryBackTo(contactId, startMs, startIso, signal);
 
-      const messages = this.client
-        .getMessagesForContact(contactId)
-        .filter((m) => this.client.isFromContact(m, contactId))
-        .sort((a, b) => messageTimestampMs(a) - messageTimestampMs(b));
-      for (const msg of messages) {
-        signal.throwIfAborted();
-        await this.processMessage(msg, contactId, startMs, signal);
+      // More messages can arrive while files download, so look again until none do.
+      const checked = new Set<string>();
+      for (;;) {
+        await this.waitForMissedMessages(signal);
+        const messages = this.client
+          .getMessagesForContact(contactId)
+          .filter((m) => this.client.isFromContact(m, contactId))
+          .filter((m) => extractMediaCandidate(m) && !checked.has(m.key.id!))
+          .sort((a, b) => messageTimestampMs(a) - messageTimestampMs(b));
+        if (messages.length === 0) {
+          break;
+        }
+        for (const msg of messages) {
+          signal.throwIfAborted();
+          checked.add(msg.key.id!);
+          await this.processMessage(msg, contactId, startMs, signal);
+        }
       }
 
       const failed = getFailures(loadSettings(), contactId).length;
@@ -267,7 +278,10 @@ export class SyncEngine {
     if (
       !state?.startDateIso ||
       !candidate ||
-      wasDownloaded(settings, contactId, candidate.messageId)
+      wasDownloaded(settings, contactId, candidate.messageId) ||
+      // A sync just tried it; the Failed page offers another go.
+      state.failures?.some((f) => f.messageId === candidate.messageId) ||
+      candidate.timestampMs < startOfLocalDayMs(state.startDateIso)
     ) {
       return false;
     }
@@ -277,6 +291,17 @@ export class SyncEngine {
     requireRootFolder(settings);
     await this.processMessage(msg, contactId, startOfLocalDayMs(state.startDateIso), signal);
     return true;
+  }
+
+  private async waitForMissedMessages(signal: AbortSignal): Promise<void> {
+    if (this.client.isArriving()) {
+      this.update({
+        message: 'Getting new messages from WhatsApp…',
+        currentFile: undefined,
+      });
+      await this.client.waitUntilArrived(signal);
+    }
+    signal.throwIfAborted();
   }
 
   /** Pages back through the chat. Returns false if older messages may be missing. */

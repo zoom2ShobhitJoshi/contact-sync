@@ -32,6 +32,7 @@ function AppMain({api}: {api: MediaSyncApi}) {
   /** True from the moment WhatsApp asks for a new link until it is linked. */
   const [needsLink, setNeedsLink] = useState(false);
   const [qr, setQr] = useState<string | null>(null);
+  const [arriving, setArriving] = useState(false);
   const [contacts, setContacts] = useState<ContactInfo[]>([]);
   const [selected, setSelected] = useState<ContactInfo | null>(null);
   const [progress, setProgress] = useState<SyncProgress>(defaultProgress());
@@ -47,10 +48,11 @@ function AppMain({api}: {api: MediaSyncApi}) {
       if (next === 'qr' || next === 'logged_out') setNeedsLink(true);
     };
     (async () => {
-      const [s, st, q, c, p] = await Promise.all([
+      const [s, st, q, a, c, p] = await Promise.all([
         api.getSettings(),
         api.getStatus(),
         api.getQr(),
+        api.getArriving(),
         api.getContacts(),
         api.getProgress(),
       ]);
@@ -58,6 +60,7 @@ function AppMain({api}: {api: MediaSyncApi}) {
       setSettings(s);
       onStatus(st);
       setQr(q);
+      setArriving(a);
       setContacts(c);
       setProgress(p);
       setLoaded(true);
@@ -72,6 +75,7 @@ function AppMain({api}: {api: MediaSyncApi}) {
       api.onSettings(setSettings),
       api.onStatus(onStatus),
       api.onQr(setQr),
+      api.onArriving(setArriving),
       api.onContacts(setContacts),
       api.onProgress(setProgress),
     ];
@@ -145,6 +149,7 @@ function AppMain({api}: {api: MediaSyncApi}) {
           window.scrollTo(0, 0);
         }}
         status={status}
+        arriving={arriving}
         failedCount={failedCount}
       />
       <main className="page" key={page}>
@@ -152,6 +157,7 @@ function AppMain({api}: {api: MediaSyncApi}) {
           <SyncPage
             settings={settings}
             status={status}
+            arriving={arriving}
             contacts={knownContacts}
             selected={selected}
             selectedState={

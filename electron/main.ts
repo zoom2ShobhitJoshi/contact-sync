@@ -38,6 +38,7 @@ function appIconPath(): string | undefined {
 let mainWindow: BrowserWindow | null = null;
 let status: ConnectionStatus = 'disconnected';
 let qrDataUrl: string | null = null;
+let arriving = false;
 let contacts: ContactInfo[] = [];
 let settings: AppSettings = defaultSettings();
 let progress: SyncProgress = defaultProgress();
@@ -57,6 +58,10 @@ const client = new WhatsAppClient({
   },
   onMessage: (msg) => {
     void syncEngine.handleLiveMessage(msg);
+  },
+  onArriving: (next) => {
+    arriving = next;
+    mainWindow?.webContents.send('wa:arriving', next);
   },
   onAlias: (lid, phoneId) => {
     syncEngine.handleAlias(lid, phoneId);
@@ -139,6 +144,7 @@ function registerIpc(): void {
 
   ipcMain.handle('wa:status', () => status);
   ipcMain.handle('wa:qr', () => qrDataUrl);
+  ipcMain.handle('wa:arriving', () => arriving);
   ipcMain.handle('wa:contacts', () => contacts);
   ipcMain.handle('sync:progress', () => progress);
 

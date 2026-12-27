@@ -14,6 +14,7 @@ import {Boom} from '@hapi/boom';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import {isLid, isPhoneJid, jidUser, normalizeJid} from '../shared/jids.js';
+import {PHONE_DID_NOT_ANSWER} from '../shared/sync-state.js';
 import type {ContactInfo, ConnectionStatus} from '../shared/types.js';
 import {
   hasDownloadableMedia,
@@ -33,7 +34,10 @@ export type WhatsAppEvents = {
   onStatus: (status: ConnectionStatus) => void;
   onQr: (dataUrl: string | null) => void;
   onContacts: (contacts: ContactInfo[]) => void;
+  /** A message the app did not have before, live or from a history batch. */
   onMessage: (message: WAMessage) => void;
+  /** Whether WhatsApp is still delivering messages the app has missed. */
+  onArriving: (arriving: boolean) => void;
   onError: (message: string) => void;
   /** WhatsApp revealed that a private id belongs to a phone number. */
   onAlias: (lid: string, phoneId: string) => void;
@@ -50,6 +54,24 @@ const ON_DEMAND_HISTORY = 6;
 const HISTORY_PAGE_SIZE = 50;
 const HISTORY_TIMEOUT_MS = 20_000;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
+/**
+ * WhatsApp never says that everything has arrived, so messages count as
+ * delivered after this long without more of them.
+ */
+const QUIET_MS = {
+  /** After connecting, if WhatsApp does not report on missed messages at all. */
+  connected: 60_000,
+  /** After it reports them sent. Baileys may hold some back for another 20 s. */
+  reported: 25_000,
+  /** After a group of missed messages. */
+  missed: 10_000,
+  /** After a batch of chat history, which follows linking a computer. */
+  history: 30_000,
+};
+const REUPLOAD_TIMEOUT_MS = 20_000;
+/** After this many unanswered requests, stop asking the phone for a while. */
+const MAX_UNANSWERED_REUPLOADS = 3;
+const REUPLOAD_PAUSE_MS = 5 * 60_000;
 const RECONNECT_MIN_MS = 2_000;
 const RECONNECT_MAX_MS = 60_000;
 
@@ -61,6 +83,14 @@ export class WhatsAppClient {
   private messagesByChat = new Map<string, Map<string, WAMessage>>();
   private phoneByLid = new Map<string, string>();
   private historyWaiters = new Set<() => void>();
+  private connected = false;
+  /** True while WhatsApp is still delivering messages the app has missed. */
+  private arriving = false;
+  private arrivedAt = 0;
+  private arrivingTimer: NodeJS.Timeout | null = null;
+  private arrivalWaiters = new Set<() => void>();
+  private unansweredReuploads = 0;
+  private reuploadsPausedUntil = 0;
   private starting = false;
   private reconnectAttempts = 0;
   private persistTimer: NodeJS.Timeout | null = null;
@@ -70,7 +100,10 @@ export class WhatsAppClient {
   private obsoleteChats = new Set<string>();
   private hydrated = false;
 
-  constructor(private readonly events: WhatsAppEvents) {}
+  constructor(
+    private readonly events: WhatsAppEvents,
+    private readonly quietMs = QUIET_MS,
+  ) {}
 
   listContacts(): ContactInfo[] {
     this.ensureHydrated();
@@ -158,6 +191,12 @@ export class WhatsAppClient {
         return;
       }
       const {connection, lastDisconnect, qr} = update;
+      if (update.receivedPendingNotifications === false) {
+        this.setArriving(true);
+      } else if (update.receivedPendingNotifications && this.arriving) {
+        this.arrivedAt = 0;
+        this.expectMoreFor(this.quietMs.reported);
+      }
       if (qr) {
         this.events.onStatus('qr');
         const dataUrl = await QRCode.toDataURL(qr, {margin: 1, width: 280});
@@ -167,7 +206,13 @@ export class WhatsAppClient {
         this.events.onQr(dataUrl);
       }
       if (connection === 'open') {
+        this.connected = true;
+        if (this.arriving && !this.arrivingTimer) {
+          this.expectMoreFor(this.quietMs.connected);
+        }
         this.reconnectAttempts = 0;
+        this.unansweredReuploads = 0;
+        this.reuploadsPausedUntil = 0;
         this.events.onQr(null);
         this.events.onStatus('ready');
         this.publishContacts();
@@ -175,6 +220,8 @@ export class WhatsAppClient {
       if (connection === 'close') {
         const code = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
         this.sock = null;
+        this.connected = false;
+        this.setArriving(false);
         this.events.onQr(null);
         this.flush();
         if (code === DisconnectReason.loggedOut) {
@@ -247,17 +294,29 @@ export class WhatsAppClient {
     sock.ev.on('messaging-history.set', ({messages, contacts, chats, syncType}) => {
       onContacts(contacts ?? []);
       onChats(chats ?? []);
+      const missed: WAMessage[] = [];
       for (const msg of messages ?? []) {
+        const {remoteJid, id} = msg.key;
+        const known = remoteJid && id && this.getMessage(remoteJid, id)?.message;
         this.rememberMessage(msg);
+        if (!known) missed.push(msg);
       }
       this.publishContacts();
       this.flush();
       if (syncType === ON_DEMAND_HISTORY) {
+        // A running sync asked for these and saves them itself.
         for (const done of [...this.historyWaiters]) done();
+      } else if (this.connected && messages?.length) {
+        this.setArriving(true);
+        this.expectMoreFor(this.quietMs.history);
+        for (const msg of missed) this.events.onMessage(msg);
       }
     });
 
-    sock.ev.on('messages.upsert', ({messages}) => {
+    sock.ev.on('messages.upsert', ({messages, type}) => {
+      if (this.arriving && this.connected && type === 'append') {
+        this.expectMoreFor(this.quietMs.missed);
+      }
       for (const msg of messages) {
         this.rememberMessage(msg);
         this.events.onMessage(msg);
@@ -314,6 +373,87 @@ export class WhatsAppClient {
       );
     }
     this.events.onStatus('logged_out');
+  }
+
+  isArriving(): boolean {
+    return this.arriving;
+  }
+
+  /** Waits until WhatsApp has delivered the messages the app has missed. */
+  async waitUntilArrived(signal: AbortSignal): Promise<void> {
+    if (!this.arriving || signal.aborted) {
+      return;
+    }
+    let done!: () => void;
+    const arrived = new Promise<void>((resolve) => (done = resolve));
+    this.arrivalWaiters.add(done);
+    signal.addEventListener('abort', done, {once: true});
+    await arrived;
+    this.arrivalWaiters.delete(done);
+    signal.removeEventListener('abort', done);
+  }
+
+  /** Keeps `arriving` on for at least this long from now. */
+  private expectMoreFor(ms: number): void {
+    this.arrivedAt = Math.max(this.arrivedAt, Date.now() + ms);
+    if (this.arrivingTimer) clearTimeout(this.arrivingTimer);
+    this.arrivingTimer = setTimeout(
+      () => this.setArriving(false),
+      this.arrivedAt - Date.now(),
+    );
+  }
+
+  private setArriving(arriving: boolean): void {
+    if (!arriving) {
+      if (this.arrivingTimer) clearTimeout(this.arrivingTimer);
+      this.arrivingTimer = null;
+      this.arrivedAt = 0;
+    }
+    if (this.arriving === arriving) {
+      return;
+    }
+    this.arriving = arriving;
+    this.events.onArriving(arriving);
+    if (!arriving) {
+      for (const done of [...this.arrivalWaiters]) done();
+    }
+  }
+
+  /** Asks the phone to upload media again, because WhatsApp's link to it expired. */
+  private async requestReupload(
+    sock: WASocket,
+    message: WAMessage,
+    signal: AbortSignal,
+  ): Promise<WAMessage> {
+    signal.throwIfAborted();
+    // Without this, every expired file would wait in turn for a silent phone.
+    if (
+      this.unansweredReuploads >= MAX_UNANSWERED_REUPLOADS &&
+      Date.now() < this.reuploadsPausedUntil
+    ) {
+      throw new Error(PHONE_DID_NOT_ANSWER);
+    }
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(REUPLOAD_TIMEOUT_MS)]);
+    const stopped = new Promise<never>((_, reject) => {
+      stop.addEventListener('abort', () => reject(new Error(PHONE_DID_NOT_ANSWER)), {
+        once: true,
+      });
+    });
+    try {
+      const fresh = await Promise.race([sock.updateMediaMessage(message), stopped]);
+      this.unansweredReuploads = 0;
+      return fresh;
+    } catch (err) {
+      signal.throwIfAborted();
+      if (stop.aborted) {
+        this.unansweredReuploads += 1;
+        this.reuploadsPausedUntil = Date.now() + REUPLOAD_PAUSE_MS;
+      } else {
+        // The phone answered that it cannot help with this file.
+        this.unansweredReuploads = 0;
+      }
+      throw err;
+    }
   }
 
   /** Asks the phone for messages older than the oldest one held for this chat. */
@@ -376,25 +516,39 @@ export class WhatsAppClient {
     const idle = new AbortController();
     const stalled = () => idle.abort(new Error('Download timeout'));
     let timer = setTimeout(stalled, DOWNLOAD_IDLE_TIMEOUT_MS);
+    const stillAlive = () => {
+      clearTimeout(timer);
+      timer = setTimeout(stalled, DOWNLOAD_IDLE_TIMEOUT_MS);
+    };
     const watch = new Transform({
       transform(chunk, _encoding, done) {
-        clearTimeout(timer);
-        timer = setTimeout(stalled, DOWNLOAD_IDLE_TIMEOUT_MS);
+        stillAlive();
         done(null, chunk);
       },
     });
     const either = AbortSignal.any([signal, idle.signal]);
     const temp = `${target}.part`;
-    try {
-      const stream = await downloadMediaMessage(
-        {...message, message: unwrapMessage(message.message)} as WAMessage,
+    const reuploadRequest = async (msg: WAMessage) => {
+      const fresh = await this.requestReupload(sock, msg, signal);
+      stillAlive();
+      return fresh;
+    };
+    const open = (msg: WAMessage) =>
+      downloadMediaMessage(
+        msg,
         'stream',
         {options: {signal: either}},
-        {
-          logger: pino({level: 'silent'}),
-          reuploadRequest: sock.updateMediaMessage,
-        },
+        {logger: pino({level: 'silent'}), reuploadRequest},
       );
+    const content = {...message, message: unwrapMessage(message.message)} as WAMessage;
+    try {
+      const stream = await open(content).catch(async (err) => {
+        // Baileys itself only asks the phone again after a 404 or 410.
+        if (err?.response?.status !== 403) {
+          throw err;
+        }
+        return open(await reuploadRequest(content));
+      });
       await pipeline(stream, watch, fs.createWriteStream(temp), {signal: either});
       fs.renameSync(temp, target);
     } catch (err) {

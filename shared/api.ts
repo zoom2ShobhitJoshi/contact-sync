@@ -10,6 +10,8 @@ export interface MediaSyncApi {
   setRootFolder: () => Promise<string | null>;
   getStatus: () => Promise<ConnectionStatus>;
   getQr: () => Promise<string | null>;
+  /** Whether WhatsApp is still delivering messages the app has missed. */
+  getArriving: () => Promise<boolean>;
   getContacts: () => Promise<ContactInfo[]>;
   getProgress: () => Promise<SyncProgress>;
   startWhatsApp: () => Promise<void>;
@@ -27,6 +29,7 @@ export interface MediaSyncApi {
   cancelSync: () => Promise<void>;
   onStatus: (cb: (status: ConnectionStatus) => void) => () => void;
   onQr: (cb: (dataUrl: string | null) => void) => () => void;
+  onArriving: (cb: (arriving: boolean) => void) => () => void;
   onContacts: (cb: (contacts: ContactInfo[]) => void) => () => void;
   onProgress: (cb: (progress: SyncProgress) => void) => () => void;
   onSettings: (cb: (settings: AppSettings) => void) => () => void;

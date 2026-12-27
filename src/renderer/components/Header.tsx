@@ -24,11 +24,13 @@ export function Header({
   page,
   onPage,
   status,
+  arriving,
   failedCount,
 }: {
   page: Page;
   onPage: (page: Page) => void;
   status: ConnectionStatus;
+  arriving: boolean;
   failedCount: number;
 }) {
   return (
@@ -37,7 +39,7 @@ export function Header({
         <Brand />
         <Nav page={page} onPage={onPage} failedCount={failedCount} />
         <ThemeToggle />
-        <StatusLabel status={status} />
+        <StatusLabel status={status} arriving={arriving} />
       </div>
     </header>
   );
@@ -52,11 +54,18 @@ export function Brand() {
   );
 }
 
-export function StatusLabel({status}: {status: ConnectionStatus}) {
+export function StatusLabel({
+  status,
+  arriving = false,
+}: {
+  status: ConnectionStatus;
+  arriving?: boolean;
+}) {
+  const receiving = status === 'ready' && arriving;
   return (
     <span className="status" role="status">
-      <i className="status-dot" data-status={status} />
-      {STATUS_LABEL[status]}
+      <i className="status-dot" data-status={receiving ? 'connecting' : status} />
+      {receiving ? 'Getting messages…' : STATUS_LABEL[status]}
     </span>
   );
 }

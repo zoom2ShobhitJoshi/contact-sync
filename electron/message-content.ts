@@ -19,6 +19,10 @@ export function unwrapMessage(message?: proto.IMessage | null): proto.IMessage |
   if (message.documentWithCaptionMessage?.message) {
     return unwrapMessage(message.documentWithCaptionMessage.message);
   }
+  // Files sent together as a group.
+  if (message.associatedChildMessage?.message) {
+    return unwrapMessage(message.associatedChildMessage.message);
+  }
   return message;
 }
 

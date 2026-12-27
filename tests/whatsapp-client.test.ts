@@ -13,6 +13,11 @@ const fake = vi.hoisted(() => ({
   }>,
   downloads: 0,
   stall: false,
+  /** Status the server answers with until the phone uploads the media again. */
+  expired: 0,
+  /** Undefined: the phone never answers. */
+  reupload: undefined as undefined | (() => void),
+  reuploadRequests: 0,
   history: null as null | ((key: {id: string}, ts: number) => void),
 }));
 
@@ -24,6 +29,12 @@ vi.mock('@whiskeysockets/baileys', () => ({
     const sock = {
       ev,
       end,
+      updateMediaMessage: async (msg: unknown) => {
+        fake.reuploadRequests += 1;
+        if (!fake.reupload) return new Promise(() => {});
+        fake.reupload();
+        return msg;
+      },
       logout: async () => {
         throw new Error('Connection Closed');
       },
@@ -39,6 +50,11 @@ vi.mock('@whiskeysockets/baileys', () => ({
   downloadMediaMessage: async () => {
     fake.downloads += 1;
     await new Promise((r) => setTimeout(r, 5));
+    if (fake.expired) {
+      throw Object.assign(new Error(`Request failed with status code ${fake.expired}`), {
+        response: {status: fake.expired},
+      });
+    }
     if (fake.stall) {
       return new Readable({read() {}});
     }
@@ -89,6 +105,7 @@ describe('WhatsApp client and live sync', () => {
   let engine: SyncEngine;
   let client: WhatsAppClient;
   let progress: string[];
+  let arriving: boolean[];
   let last: SyncProgress;
   let contacts: ContactInfo[];
 
@@ -99,18 +116,23 @@ describe('WhatsApp client and live sync', () => {
     fake.sockets.length = 0;
     fake.downloads = 0;
     fake.stall = false;
+    fake.expired = 0;
+    fake.reupload = undefined;
+    fake.reuploadRequests = 0;
     fake.history = null;
     contacts = [];
     statuses = [];
     progress = [];
+    arriving = [];
     client = new WhatsAppClient({
       onStatus: (s) => statuses.push(s),
       onQr: () => {},
       onContacts: (list) => (contacts = list),
       onMessage: (m) => void engine.handleLiveMessage(m),
       onError: () => {},
+      onArriving: (next) => arriving.push(next),
       onAlias: (lid, phoneId) => engine.handleAlias(lid, phoneId),
-    });
+    }, {connected: 400, reported: 60, missed: 40, history: 80});
     engine = new SyncEngine(client, (p) => {
         last = p;
         progress.push(p.status);
@@ -303,6 +325,35 @@ describe('WhatsApp client and live sync', () => {
     expect(files('videos')).toEqual(['round.mp4']);
   });
 
+  it('saves documents however WhatsApp wraps them', async () => {
+    await client.start();
+    const pdf = (name: string) => ({
+      documentMessage: {
+        ...photo('x').message!.imageMessage,
+        mimetype: 'application/pdf',
+        fileName: `${name}.pdf`,
+      },
+    });
+    const send = (id: string, message: unknown) => ({...photo(id), message}) as WAMessage;
+    emit('messaging-history.set', {
+      messages: [
+        send('plain', pdf('plain')),
+        send('caption', {documentWithCaptionMessage: {message: pdf('caption')}}),
+        send('vanishing', {
+          ephemeralMessage: {message: {documentWithCaptionMessage: {message: pdf('vanishing')}}},
+        }),
+        send('grouped', {associatedChildMessage: {message: pdf('grouped')}}),
+      ],
+    });
+    await engine.syncContact(ADA, 'Ada');
+    expect(files('documents')).toEqual([
+      'caption.pdf',
+      'grouped.pdf',
+      'plain.pdf',
+      'vanishing.pdf',
+    ]);
+  });
+
   it('replaces undecryptable placeholders, from either event', async () => {
     await client.start();
     const empty = (id: string) => ({...photo(id), message: undefined});
@@ -360,6 +411,118 @@ describe('WhatsApp client and live sync', () => {
     expect(last).toMatchObject({status: 'done', failed: 0});
     expect(last.message).toMatch(/Stopped/);
     expect(files()).toEqual([]);
+  });
+
+  it('asks the phone for a new copy when the link expired with a 403', async () => {
+    await client.start();
+    fake.expired = 403;
+    fake.reupload = () => (fake.expired = 0);
+    emit('messaging-history.set', {messages: [photo('expired')]});
+    await engine.syncContact(ADA, 'Ada');
+    expect(last).toMatchObject({downloaded: 1, failed: 0});
+    expect(files()).toEqual(['expired.jpg']);
+  });
+
+  it('explains when the phone no longer has the file', async () => {
+    await client.start();
+    fake.expired = 403;
+    fake.reupload = () => {
+      throw new Error('Media re-upload failed by device (NOT_FOUND)');
+    };
+    emit('messaging-history.set', {messages: ['a', 'b', 'c', 'd', 'e'].map((id) => photo(id))});
+    await engine.syncContact(ADA, 'Ada');
+    expect(last.failed).toBe(5);
+    expect(last.failures![0]!.error).toMatch(/no longer available/);
+    // An answer, even a no, means the phone is there: keep asking.
+    expect(fake.reuploadRequests).toBe(5);
+  });
+
+  it('stops asking a phone that does not answer, so the sync still ends', async () => {
+    await client.start();
+    fake.expired = 403;
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      const abort = new AbortController();
+      setTimeout(() => abort.abort(), 10);
+      return abort.signal;
+    });
+    emit('messaging-history.set', {messages: ['a', 'b', 'c', 'd', 'e'].map((id) => photo(id))});
+    await engine.syncContact(ADA, 'Ada');
+    timeout.mockRestore();
+    expect(last).toMatchObject({status: 'done', failed: 5});
+    expect(last.failures!.every((f) => /phone did not answer/.test(f.error))).toBe(true);
+    expect(fake.reuploadRequests).toBe(3);
+  });
+
+  it('can be stopped while waiting for the phone', async () => {
+    await client.start();
+    fake.expired = 403;
+    emit('messaging-history.set', {messages: [photo('a')]});
+    const sync = engine.syncContact(ADA, 'Ada');
+    await vi.waitFor(() => expect(fake.reuploadRequests).toBe(1));
+    engine.cancel();
+    await sync;
+    expect(last).toMatchObject({status: 'done', failed: 0});
+  });
+
+  it('waits for messages sent while the app was closed before syncing', async () => {
+    await client.start();
+    emit('connection.update', {connection: 'connecting', receivedPendingNotifications: false});
+    emit('messaging-history.set', {messages: [photo('known')]});
+    emit('connection.update', {connection: 'open'});
+    const sync = engine.syncContact(ADA, 'Ada');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(last.message).toMatch(/Getting new messages/);
+    emit('messaging-history.set', {messages: [photo('missed')]});
+    emit('connection.update', {receivedPendingNotifications: true});
+    await sync;
+    expect(last.message).toMatch(/Downloaded 2/);
+    expect(ids().sort()).toEqual(['known', 'missed']);
+  });
+
+  const connect = () => {
+    emit('connection.update', {connection: 'connecting', receivedPendingNotifications: false});
+    emit('connection.update', {connection: 'open'});
+  };
+
+  it('collects batches that arrive late, in one sync', async () => {
+    await client.start();
+    connect();
+    const sync = engine.syncContact(ADA, 'Ada');
+    emit('messaging-history.set', {messages: [photo('first')]});
+    emit('connection.update', {receivedPendingNotifications: true});
+    await new Promise((r) => setTimeout(r, 15));
+    emit('messages.upsert', {type: 'append', messages: [photo('second')]});
+    await new Promise((r) => setTimeout(r, 15));
+    emit('messaging-history.set', {messages: [photo('third')]});
+    await sync;
+    expect(last.message).toMatch(/Downloaded 3, already saved 0/);
+    expect(arriving).toEqual([true, false]);
+  });
+
+  it('saves missed files that arrive after a sync, without another press', async () => {
+    await client.start();
+    connect();
+    emit('connection.update', {receivedPendingNotifications: true});
+    await vi.waitFor(() => expect(arriving).toEqual([true, false]));
+    emit('messaging-history.set', {messages: [photo('late'), photo('old', {}, 1_500_000_000)]});
+    expect(arriving.at(-1)).toBe(true);
+    await vi.waitFor(() => expect(ids()).toEqual(['late']));
+    await vi.waitFor(() => expect(arriving.at(-1)).toBe(false));
+    // The same batch again must not download anything twice.
+    emit('messaging-history.set', {messages: [photo('late')]});
+    await vi.waitFor(() => expect(arriving.at(-1)).toBe(false));
+    expect(fake.downloads).toBe(1);
+  });
+
+  it('stops waiting for messages when WhatsApp says nothing or disconnects', async () => {
+    await client.start();
+    connect();
+    await vi.waitFor(() => expect(arriving).toEqual([true, false]));
+    connect();
+    expect(client.isArriving()).toBe(true);
+    vi.useFakeTimers();
+    fake.sockets[0]!.end({output: {statusCode: 428}});
+    expect(client.isArriving()).toBe(false);
   });
 
   it('refuses to sync into a missing folder', async () => {
