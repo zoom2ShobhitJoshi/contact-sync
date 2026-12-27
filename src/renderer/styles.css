@@ -312,6 +312,23 @@ button:disabled {
   color: var(--muted);
 }
 
+.page-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.refresh {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  max-width: 420px;
+  font-size: 13px;
+  text-align: right;
+}
+
 .stack {
   display: grid;
   gap: 16px;

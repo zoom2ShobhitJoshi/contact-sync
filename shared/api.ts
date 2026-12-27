@@ -15,6 +15,8 @@ export interface MediaSyncApi {
   getContacts: () => Promise<ContactInfo[]>;
   getProgress: () => Promise<SyncProgress>;
   startWhatsApp: () => Promise<void>;
+  /** Loads the address book again; resolves to the number of names in it. */
+  refreshContacts: () => Promise<number>;
   logout: () => Promise<void>;
   syncContact: (payload: {
     contactId: string;

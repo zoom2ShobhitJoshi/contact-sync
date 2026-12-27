@@ -1,6 +1,7 @@
 import {useMemo, useState, type ReactNode} from 'react';
 import {FolderOpen, RefreshCw, RotateCcw, Square, X} from 'lucide-react';
 import {annotateContactsForPicker, type PickerContact} from '@shared/contact-session';
+import {contactLabel, isLid, isRealName} from '@shared/jids';
 import {contactFolder, defaultProgress, filterContacts} from '@shared/sync-state';
 import type {
   AppSettings,
@@ -29,6 +30,10 @@ export interface SyncPageProps {
   onRetry: (contact: ContactInfo) => void;
   onPickFolder: () => void;
   onReconnect: () => void;
+  refreshing: boolean;
+  /** Result of the last contact refresh. */
+  refreshNote: string | null;
+  onRefreshContacts: () => void;
 }
 
 export function SyncPage(props: SyncPageProps) {
@@ -46,9 +51,28 @@ export function SyncPage(props: SyncPageProps) {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Sync</h1>
-        <p>Pick a contact to save the media they sent you.</p>
+      <div className="page-head page-head-row">
+        <div>
+          <h1>Sync</h1>
+          <p>Pick a contact to save the media they sent you.</p>
+        </div>
+        <div className="refresh">
+          <button
+            className="btn btn-outline"
+            type="button"
+            disabled={
+              props.refreshing ||
+              status !== 'ready' ||
+              props.arriving ||
+              progress.status === 'running'
+            }
+            onClick={props.onRefreshContacts}
+          >
+            <RefreshCw size={16} />
+            {props.refreshing ? 'Loading names…' : 'Refresh contacts'}
+          </button>
+          {props.refreshNote && <p role="status">{props.refreshNote}</p>}
+        </div>
       </div>
 
       <form
@@ -162,15 +186,15 @@ function ContactColumn({
               aria-pressed={selected?.id === contact.id}
               onClick={() => onSelect(contact)}
             >
-              <Avatar name={contact.name} />
+              <Avatar name={contactLabel(contact.name, contact.id)} />
               <span className="contact-text">
-                <strong>{contact.name}</strong>
+                <strong>{contactLabel(contact.name, contact.id)}</strong>
                 <span className={failed ? 'is-danger' : undefined}>
                   {failed
                     ? `${failed} failed`
                     : state
                       ? `${state.downloadedIds.length} saved`
-                      : (contact.phone && `+${contact.phone}`) || 'WhatsApp contact'}
+                      : contactDetail(contact)}
                 </span>
               </span>
             </button>
@@ -203,6 +227,7 @@ function ContactPanel({
   onRetry,
   onPickFolder,
 }: SyncPageProps & {selected: ContactInfo}) {
+  const label = contactLabel(selected.name, selected.id);
   const savedDate = selectedState?.startDateIso ?? '';
   const [startDate, setStartDate] = useState(savedDate);
   const running = progress.status === 'running';
@@ -217,7 +242,7 @@ function ContactPanel({
     action = (
       <button className="btn btn-outline btn-big" type="button" onClick={onStop}>
         <Square size={16} fill="currentColor" />
-        {mine ? 'Stop' : `Stop syncing ${progress.contactName ?? 'other contact'}`}
+        {mine ? 'Stop' : `Stop syncing ${progress.contactName && progress.contactId ? contactLabel(progress.contactName, progress.contactId) : 'other contact'}`}
       </button>
     );
   } else if (!settings.rootFolder) {
@@ -243,11 +268,11 @@ function ContactPanel({
   const isError = Boolean(error) || stats.status === 'error';
 
   return (
-    <aside className="panel on-hero" aria-label={selected.name}>
+    <aside className="panel on-hero" aria-label={label}>
       <div className="panel-head">
-        <Avatar name={selected.name} large />
+        <Avatar name={label} large />
         <div>
-          <h2>{selected.name}</h2>
+          <h2>{label}</h2>
           <p>
             {selectedState?.lastSyncedAtIso
               ? `Last saved ${formatDateTime(selectedState.lastSyncedAtIso)}`
@@ -316,6 +341,14 @@ function ContactPanel({
       )}
     </aside>
   );
+}
+
+/** The line under a name that has not been synced yet. */
+function contactDetail(contact: ContactInfo): string {
+  if (!isRealName(contact.name, contact.id)) {
+    return isLid(contact.id) ? 'WhatsApp did not share who this is' : 'No name saved';
+  }
+  return contact.phone ? `+${contact.phone}` : 'WhatsApp contact';
 }
 
 function Stat({label, value, danger}: {label: string; value: number; danger?: boolean}) {

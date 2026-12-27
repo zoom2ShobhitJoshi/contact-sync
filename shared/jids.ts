@@ -38,3 +38,21 @@ export function jidsMatch(
   const left = normalizeJid(a);
   return left !== '' && left === normalizeJid(b);
 }
+
+/** False for raw ids and bare numbers standing in for a missing name. */
+export function isRealName(name: string, id: string): boolean {
+  const trimmed = name.trim();
+  return (
+    trimmed !== '' &&
+    !/@(s\.whatsapp\.net|lid|c\.us)$/i.test(trimmed) &&
+    trimmed.replace(/[\s+()-]/g, '') !== jidUser(id)
+  );
+}
+
+/** What to call someone on screen: a name, else their number, never a raw id. */
+export function contactLabel(name: string, id: string): string {
+  if (isRealName(name, id)) {
+    return name;
+  }
+  return isLid(id) ? 'Unnamed contact' : `+${jidUser(id)}`;
+}

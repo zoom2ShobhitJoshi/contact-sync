@@ -1,4 +1,5 @@
 import {CircleCheck, RotateCcw} from 'lucide-react';
+import {contactLabel} from '@shared/jids';
 import type {ContactSyncState} from '@shared/types';
 
 export function FailedPage({
@@ -29,9 +30,9 @@ export function FailedPage({
       ) : (
         <div className="stack">
           {states.map((state) => (
-            <section className="column" key={state.contactId} aria-label={state.contactName}>
+            <section className="column" key={state.contactId} aria-label={contactLabel(state.contactName, state.contactId)}>
               <div className="column-head">
-                <h2>{state.contactName}</h2>
+                <h2>{contactLabel(state.contactName, state.contactId)}</h2>
                 <span className="count">{state.failures!.length}</span>
                 <button
                   className="btn btn-primary push"

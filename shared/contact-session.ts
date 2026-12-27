@@ -1,4 +1,4 @@
-import {isLid, jidsMatch, jidUser, normalizeJid} from './jids.js';
+import {isLid, isRealName, jidsMatch, jidUser, normalizeJid} from './jids.js';
 import type {AppSettings, ContactInfo, ContactSyncState} from './types.js';
 import {ensureContactState, filterContacts, needsStartDate} from './sync-state.js';
 
@@ -38,7 +38,7 @@ export function contactSyncKind(
   return state?.startDateIso ? 'synced' : 'new';
 }
 
-/** Tag and sort contacts so already-synced people appear first in the picker. */
+/** Tag and sort contacts: synced people first, and people without a name last. */
 export function annotateContactsForPicker(
   contacts: ContactInfo[],
   settings: AppSettings,
@@ -52,7 +52,9 @@ export function annotateContactsForPicker(
       if (a.syncKind !== b.syncKind) {
         return a.syncKind === 'synced' ? -1 : 1;
       }
-      return a.name.localeCompare(b.name);
+      const rank = (c: ContactInfo) =>
+        isRealName(c.name, c.id) ? 0 : isLid(c.id) ? 2 : 1;
+      return rank(a) - rank(b) || a.name.localeCompare(b.name);
     });
 }
 

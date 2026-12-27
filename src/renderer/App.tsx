@@ -37,6 +37,8 @@ function AppMain({api}: {api: MediaSyncApi}) {
   const [selected, setSelected] = useState<ContactInfo | null>(null);
   const [progress, setProgress] = useState<SyncProgress>(defaultProgress());
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNote, setRefreshNote] = useState<string | null>(null);
   // The last contact is restored once at launch, never over the user's own choice.
   const restoredContact = useRef(false);
 
@@ -128,6 +130,19 @@ function AppMain({api}: {api: MediaSyncApi}) {
   }
 
   const reconnect = () => void run(() => api.startWhatsApp());
+  const refreshContacts = () =>
+    void run(async () => {
+      setRefreshing(true);
+      setRefreshNote(null);
+      try {
+        const count = await api.refreshContacts();
+        setRefreshNote(`Loaded ${count.toLocaleString()} contact names.`);
+      } catch (err) {
+        setRefreshNote(errorMessage(err));
+      } finally {
+        setRefreshing(false);
+      }
+    });
   const pickFolder = () => void run(() => api.setRootFolder());
   const retry = (contact: {id: string; name: string}) =>
     void run(() => api.retryFailed({contactId: contact.id, contactName: contact.name}));
@@ -184,6 +199,9 @@ function AppMain({api}: {api: MediaSyncApi}) {
             onRetry={retry}
             onPickFolder={pickFolder}
             onReconnect={reconnect}
+            refreshing={refreshing}
+            refreshNote={refreshNote}
+            onRefreshContacts={refreshContacts}
           />
         )}
         {page === 'failed' && (

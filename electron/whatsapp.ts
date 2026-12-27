@@ -3,17 +3,20 @@ import {Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import makeWASocket, {
   DisconnectReason,
+  downloadHistory,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
+  type proto,
+  type SignalKeyStore,
   type WAMessage,
   type WASocket,
 } from '@whiskeysockets/baileys';
 import {Boom} from '@hapi/boom';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import {isLid, isPhoneJid, jidUser, normalizeJid} from '../shared/jids.js';
+import {isLid, isPhoneJid, isRealName, jidUser, normalizeJid} from '../shared/jids.js';
 import {PHONE_DID_NOT_ANSWER} from '../shared/sync-state.js';
 import type {ContactInfo, ConnectionStatus} from '../shared/types.js';
 import {
@@ -72,6 +75,12 @@ const REUPLOAD_TIMEOUT_MS = 20_000;
 /** After this many unanswered requests, stop asking the phone for a while. */
 const MAX_UNANSWERED_REUPLOADS = 3;
 const REUPLOAD_PAUSE_MS = 5 * 60_000;
+/** Baileys can hold events back until more traffic comes; this releases them. */
+const FLUSH_EVERY_MS = 5_000;
+/** The part of WhatsApp's synced data that holds the address book. */
+const ADDRESS_BOOK = 'critical_unblock_low';
+const ADDRESS_BOOK_TIMEOUT_MS = 60_000;
+const LOOKUP_BATCH_SIZE = 50;
 const RECONNECT_MIN_MS = 2_000;
 const RECONNECT_MAX_MS = 60_000;
 
@@ -79,6 +88,11 @@ type NameSource = NonNullable<ContactInfo['nameSource']>;
 
 export class WhatsAppClient {
   private sock: WASocket | null = null;
+  private keys: SignalKeyStore | null = null;
+  /** Ids that WhatsApp's copy of the user's address book has named. */
+  private addressBook = new Set<string>();
+  private addressBookLoaded = false;
+  private historyRead = new Set<string>();
   private contacts = new Map<string, ContactInfo>();
   private messagesByChat = new Map<string, Map<string, WAMessage>>();
   private phoneByLid = new Map<string, string>();
@@ -149,16 +163,19 @@ export class WhatsAppClient {
       const {version} = await fetchLatestBaileysVersion();
       const logger = pino({level: 'silent'});
 
+      const keys = makeCacheableSignalKeyStore(state.keys, logger);
+
       const sock = makeWASocket({
         version,
-        auth: {
-          creds: state.creds,
-          keys: makeCacheableSignalKeyStore(state.keys, logger),
-        },
+        auth: {creds: state.creds, keys},
         logger,
         printQRInTerminal: false,
         syncFullHistory: true,
         markOnlineOnConnect: false,
+        shouldSyncHistoryMessage: (history) => {
+          void this.learnFromHistory(history);
+          return true;
+        },
         getMessage: async (key) => {
           const jid = key.remoteJid;
           if (!jid || !key.id) {
@@ -168,6 +185,7 @@ export class WhatsAppClient {
         },
       });
       this.sock = sock;
+      this.keys = keys;
       this.listen(sock, saveCreds);
     } catch (err) {
       this.sock = null;
@@ -179,6 +197,7 @@ export class WhatsAppClient {
   }
 
   private listen(sock: WASocket, saveCreds: () => Promise<void>): void {
+    let flushTimer: NodeJS.Timeout | undefined;
     sock.ev.on('creds.update', async () => {
       // Never let a closed session write its login back after a reset.
       if (this.sock === sock) {
@@ -207,6 +226,8 @@ export class WhatsAppClient {
       }
       if (connection === 'open') {
         this.connected = true;
+        clearInterval(flushTimer);
+        flushTimer = setInterval(() => sock.ev.flush(), FLUSH_EVERY_MS);
         if (this.arriving && !this.arrivingTimer) {
           this.expectMoreFor(this.quietMs.connected);
         }
@@ -219,6 +240,7 @@ export class WhatsAppClient {
       }
       if (connection === 'close') {
         const code = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
+        clearInterval(flushTimer);
         this.sock = null;
         this.connected = false;
         this.setArriving(false);
@@ -259,6 +281,7 @@ export class WhatsAppClient {
       list: Array<{
         id?: string | null;
         name?: string | null;
+        displayName?: string | null;
         lidJid?: string | null;
         pnJid?: string | null;
       }>,
@@ -266,12 +289,16 @@ export class WhatsAppClient {
       for (const chat of list) {
         if (!chat.id) continue;
         this.learnAliasFrom([chat.id, chat.lidJid, chat.pnJid]);
+        this.upsertContact(chat.id, chat.displayName, 'profile');
         this.upsertContact(chat.id, chat.name, 'saved');
       }
     };
 
     sock.ev.on('contacts.upsert', (list) => {
       onContacts(list);
+      for (const c of list) {
+        if (c.name) this.addressBook.add(this.canonicalId(c.id));
+      }
       this.publishContacts();
     });
     sock.ev.on('contacts.update', (list) => {
@@ -372,6 +399,8 @@ export class WhatsAppClient {
         `Could not remove the old WhatsApp login: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    this.addressBook.clear();
+    this.addressBookLoaded = false;
     this.events.onStatus('logged_out');
   }
 
@@ -398,7 +427,10 @@ export class WhatsAppClient {
     this.arrivedAt = Math.max(this.arrivedAt, Date.now() + ms);
     if (this.arrivingTimer) clearTimeout(this.arrivingTimer);
     this.arrivingTimer = setTimeout(
-      () => this.setArriving(false),
+      () => {
+        this.setArriving(false);
+        void this.loadMissingNames();
+      },
       this.arrivedAt - Date.now(),
     );
   }
@@ -416,6 +448,108 @@ export class WhatsAppClient {
     this.events.onArriving(arriving);
     if (!arriving) {
       for (const done of [...this.arrivalWaiters]) done();
+    }
+  }
+
+  /** Names are sent once after linking, and Baileys never asks again if that fails. */
+  private async loadMissingNames(): Promise<void> {
+    const people = this.listContacts();
+    if (this.addressBookLoaded || people.every((c) => isRealName(c.name, c.id))) {
+      return;
+    }
+    try {
+      await this.loadAddressBook(!people.some((c) => c.lid));
+    } catch (err) {
+      console.warn('Could not load contact names:', err);
+    }
+  }
+
+  /** Loads the address book from WhatsApp again; returns how many names it has. */
+  async refreshContacts(): Promise<number> {
+    return this.loadAddressBook(true);
+  }
+
+  private async loadAddressBook(matchIds: boolean): Promise<number> {
+    const {sock, keys} = this;
+    if (!sock || !keys || !this.connected) {
+      throw new Error('WhatsApp is not connected');
+    }
+    this.addressBook.clear();
+    // Forgetting the version makes WhatsApp send everything, not only changes.
+    await keys.set({'app-state-sync-version': {[ADDRESS_BOOK]: null}});
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        sock.resyncAppState([ADDRESS_BOOK], true),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('WhatsApp did not answer. Try again in a minute.')),
+            ADDRESS_BOOK_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    sock.ev.flush();
+    if (this.addressBook.size === 0) {
+      throw new Error(
+        'WhatsApp did not send any names. Open WhatsApp on your phone and try again. If that does not help, unlink this computer in Settings and link it again.',
+      );
+    }
+    this.addressBookLoaded = true;
+    if (matchIds) {
+      await this.matchPrivateIds(sock);
+    }
+    this.publishContacts();
+    return this.addressBook.size;
+  }
+
+  /** Finds which saved contacts the chats without a name belong to. */
+  private async matchPrivateIds(sock: WASocket): Promise<void> {
+    const nameless = () =>
+      this.listContacts().some((c) => isLid(c.id) && !isRealName(c.name, c.id));
+    const phones = [...this.addressBook].filter(
+      (id) => isPhoneJid(id) && !this.contacts.get(id)?.lid,
+    );
+    for (let i = 0; i < phones.length && nameless(); i += LOOKUP_BATCH_SIZE) {
+      try {
+        const found = await sock.onWhatsApp(...phones.slice(i, i + LOOKUP_BATCH_SIZE));
+        for (const {jid, lid} of found ?? []) {
+          if (typeof lid === 'string') this.learnAliasFrom([jid, lid]);
+        }
+      } catch (err) {
+        console.warn('Could not match contacts to chats:', err);
+        return;
+      }
+    }
+  }
+
+  /** Reads the list of private ids and phone numbers, which Baileys discards. */
+  private async learnFromHistory(
+    history: proto.Message.IHistorySyncNotification,
+  ): Promise<void> {
+    const {directPath} = history;
+    if (!directPath || this.historyRead.has(directPath)) {
+      return;
+    }
+    this.historyRead.add(directPath);
+    try {
+      const {phoneNumberToLidMappings} = await downloadHistory(history, {});
+      for (const {pnJid, lidJid} of phoneNumberToLidMappings ?? []) {
+        const phoneId = normalizeJid(pnJid);
+        const lid = normalizeJid(lidJid);
+        if (!isPhoneJid(phoneId) || !isLid(lid)) continue;
+        if (this.contacts.has(lid) || this.contacts.has(phoneId)) {
+          this.learnAliasFrom([lid, phoneId]);
+        } else {
+          // Not a contact yet, so remember it without listing them.
+          this.phoneByLid.set(lid, phoneId);
+        }
+      }
+      this.publishContacts();
+    } catch (err) {
+      console.warn('Could not read the phone number list:', err);
     }
   }
 
@@ -637,6 +771,9 @@ export class WhatsAppClient {
       name: jidUser(id),
       ...(isPhoneJid(id) ? {phone: jidUser(id)} : {}),
     };
+    if (isLid(rawId) && isPhoneJid(id)) {
+      contact.lid = normalizeJid(rawId);
+    }
     // A profile name never replaces the user's own name for someone.
     const allowed = source === 'saved' || contact.nameSource !== 'saved';
     if (name && allowed && isRealName(name, nameOwnerId)) {
@@ -720,14 +857,4 @@ export class WhatsAppClient {
       console.error('Could not save the WhatsApp cache:', err);
     }
   }
-}
-
-/** False for raw ids and bare numbers standing in for a missing name. */
-function isRealName(name: string, id: string): boolean {
-  const trimmed = name.trim();
-  return (
-    trimmed !== '' &&
-    !/@(s\.whatsapp\.net|lid|c\.us)$/i.test(trimmed) &&
-    trimmed.replace(/[\s+()-]/g, '') !== jidUser(id)
-  );
 }

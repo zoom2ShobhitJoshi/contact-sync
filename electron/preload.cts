@@ -17,6 +17,7 @@ const api: MediaSyncApi = {
   getContacts: () => ipcRenderer.invoke('wa:contacts'),
   getProgress: () => ipcRenderer.invoke('sync:progress'),
   startWhatsApp: () => ipcRenderer.invoke('wa:start'),
+  refreshContacts: () => ipcRenderer.invoke('wa:refresh-contacts'),
   logout: () => ipcRenderer.invoke('wa:logout'),
   syncContact: (payload) => ipcRenderer.invoke('sync:start', payload),
   retryFailed: (payload) => ipcRenderer.invoke('sync:retry-failed', payload),

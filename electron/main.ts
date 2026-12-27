@@ -152,6 +152,8 @@ function registerIpc(): void {
     await client.start();
   });
 
+  ipcMain.handle('wa:refresh-contacts', () => client.refreshContacts());
+
   ipcMain.handle('wa:logout', async () => {
     await client.logout();
   });

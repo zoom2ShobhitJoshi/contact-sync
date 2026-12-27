@@ -18,12 +18,24 @@ const fake = vi.hoisted(() => ({
   /** Undefined: the phone never answers. */
   reupload: undefined as undefined | (() => void),
   reuploadRequests: 0,
+  addressBook: [] as Array<{id: string; name: string; lid?: string}>,
+  lidByPhone: {} as Record<string, string>,
+  lookups: [] as string[][],
+  /** Settings the app passed to Baileys. */
+  config: null as null | {shouldSyncHistoryMessage: (msg: {directPath?: string}) => boolean},
   history: null as null | ((key: {id: string}, ts: number) => void),
 }));
 
 vi.mock('@whiskeysockets/baileys', () => ({
-  default: () => {
-    const ev = new EventEmitter();
+  default: (config: never) => {
+    fake.config = config;
+    const held: unknown[] = [];
+    const ev = Object.assign(new EventEmitter(), {
+      // Like Baileys, address book events stay held back until a flush.
+      flush: () => {
+        for (const list of held.splice(0)) ev.emit('contacts.upsert', list);
+      },
+    });
     const end = (error: unknown) =>
       ev.emit('connection.update', {connection: 'close', lastDisconnect: {error}});
     const sock = {
@@ -34,6 +46,13 @@ vi.mock('@whiskeysockets/baileys', () => ({
         if (!fake.reupload) return new Promise(() => {});
         fake.reupload();
         return msg;
+      },
+      resyncAppState: async () => {
+        if (fake.addressBook.length) held.push(fake.addressBook);
+      },
+      onWhatsApp: async (...jids: string[]) => {
+        fake.lookups.push(jids);
+        return jids.map((jid) => ({jid, exists: true, lid: fake.lidByPhone[jid]}));
       },
       logout: async () => {
         throw new Error('Connection Closed');
@@ -47,6 +66,12 @@ vi.mock('@whiskeysockets/baileys', () => ({
     return sock;
   },
   DisconnectReason: {loggedOut: 401},
+  downloadHistory: async () => ({
+    phoneNumberToLidMappings: Object.entries(fake.lidByPhone).map(([pnJid, lidJid]) => ({
+      pnJid,
+      lidJid,
+    })),
+  }),
   downloadMediaMessage: async () => {
     fake.downloads += 1;
     await new Promise((r) => setTimeout(r, 5));
@@ -61,7 +86,7 @@ vi.mock('@whiskeysockets/baileys', () => ({
     return Readable.from([Buffer.from('da'), Buffer.from('ta')]);
   },
   fetchLatestBaileysVersion: async () => ({version: [1]}),
-  makeCacheableSignalKeyStore: (keys: unknown) => keys,
+  makeCacheableSignalKeyStore: () => ({set: async () => {}}),
   useMultiFileAuthState: async () => ({state: {creds: {}, keys: {}}, saveCreds() {}}),
 }));
 
@@ -120,6 +145,9 @@ describe('WhatsApp client and live sync', () => {
     fake.reupload = undefined;
     fake.reuploadRequests = 0;
     fake.history = null;
+    fake.addressBook = [];
+    fake.lidByPhone = {};
+    fake.lookups = [];
     contacts = [];
     statuses = [];
     progress = [];
@@ -523,6 +551,51 @@ describe('WhatsApp client and live sync', () => {
     vi.useFakeTimers();
     fake.sockets[0]!.end({output: {statusCode: 428}});
     expect(client.isArriving()).toBe(false);
+  });
+
+  const list = () => contacts.map((c) => [c.id, c.name, c.lid]);
+
+  it('loads missing names from the address book by itself', async () => {
+    await client.start();
+    const nameless = [photo('a'), photo('b', {remoteJid: LID})];
+    emit('messaging-history.set', {messages: nameless.map((m) => ({...m, pushName: undefined}))});
+    expect(list()).toContainEqual([LID, '83746529103847', undefined]);
+    fake.addressBook = [{id: ADA, name: 'Ada Saved'}];
+    fake.lidByPhone = {[ADA]: LID};
+    connect();
+    emit('connection.update', {receivedPendingNotifications: true});
+    // The chat under a private id turns out to be hers too.
+    await vi.waitFor(() => expect(list()).toEqual([[ADA, 'Ada Saved', LID]]));
+    expect(fake.lookups).toEqual([[ADA]]);
+  });
+
+  it('refreshes contacts, including people without a chat', async () => {
+    await client.start();
+    await expect(client.refreshContacts()).rejects.toThrow(/not connected/);
+    connect();
+    await expect(client.refreshContacts()).rejects.toThrow(/did not send any names/);
+    fake.addressBook = [
+      {id: ADA, name: 'Ada Saved', lid: LID},
+      {id: '15552220002@s.whatsapp.net', name: 'Grace'},
+    ];
+    expect(await client.refreshContacts()).toBe(2);
+    expect(list()).toEqual([
+      [ADA, 'Ada Saved', LID],
+      ['15552220002@s.whatsapp.net', 'Grace', undefined],
+    ]);
+    // Everyone has a name, so there is nothing to look up.
+    expect(fake.lookups).toEqual([]);
+  });
+
+  it('uses the phone number list that comes with the history', async () => {
+    await client.start();
+    emit('messaging-history.set', {messages: [photo('a', {remoteJid: LID})]});
+    fake.lidByPhone = {[ADA]: LID, '15553330003@s.whatsapp.net': '555@lid'};
+    fake.config!.shouldSyncHistoryMessage({directPath: '/history'});
+    await vi.waitFor(() => expect(list()).toEqual([[ADA, 'Ada', LID]]));
+    // A listed person appears, under their number, only once they have a chat.
+    emit('messages.upsert', {messages: [photo('c', {remoteJid: '555@lid'})]});
+    expect(contacts.find((c) => c.lid === '555@lid')?.id).toBe('15553330003@s.whatsapp.net');
   });
 
   it('refuses to sync into a missing folder', async () => {
